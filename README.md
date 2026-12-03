@@ -17,11 +17,13 @@
 
 面向华为 eNSP 的自动化工具。生成拓扑、启动设备、按顺序下发配置，并在每条命令后核对结果。
 
-提供三种调用方式，共用同一套核心：
+提供多种接入方式，共用同一套核心：
 
-- CLI：适合脚本化批量操作
-- MCP Server：接入 Claude Desktop、Cursor 等客户端
-- DeepSeek Harness 插件：以模型工具的形式在会话内使用
+- **Antigravity 原生插件**：开箱即用的 `plugin.json` + `mcp_config.json` + Skills + Rules，一键 `ensp setup antigravity` 安装
+- **OpenAI Codex 插件 / MCP + Skills**：内置 `.codex-plugin/plugin.json` + `.mcp.json` + Skills，一键 `ensp setup codex` 写入 `config.toml` 与技能目录
+- **DeepSeek Harness (DSH) 插件**：以模型工具的形式在会话内使用
+- **通用 MCP Server**：接入 Claude Desktop、Cursor 等任意 MCP 客户端（支持 Tools、Resources、Prompts）
+- **CLI & Node.js 库**：适合脚本化批量操作与自定义编排
 
 ## 功能
 
@@ -325,6 +327,33 @@ verdict: passed (2 passed, 0 failed, 0 unverified of 2)
 
 ## 安装
 
+### 一键适配 Antigravity 与 OpenAI Codex（推荐）
+
+先全局安装，或直接通过 `npx` 运行安装器（自动探测当前环境，不写死任何本机路径）：
+
+```console
+npm install -g dsh-ensp
+
+# 安装为 Antigravity 全局插件（~/.gemini/config/plugins/dsh-ensp）
+ensp setup antigravity
+
+# 安装为 OpenAI Codex 全局 MCP + Skills（~/.codex/config.toml 与 ~/.codex/skills/）
+ensp setup codex
+
+# 同时安装 Antigravity 和 Codex
+ensp setup all
+```
+
+可选参数：
+
+- `--workspace [DIR]`：仅安装到指定项目目录（`.agents/plugins/dsh-ensp` 或 `.codex/config.toml` + `.agents/skills/`）
+- `--npx`：在生成的 MCP 配置中使用 `npx -y dsh-ensp mcp`（不绑定本机 Node 路径）
+- `--dry-run`：预览变更但不写入文件
+- `--uninstall`：干净卸载已安装的插件 / MCP 配置与技能
+- `ensp setup mcp`：仅打印可复制的 JSON / TOML 配置片段
+
+> 也可直接从仓库根目录作为原生插件导入：仓库已内置 Antigravity 所需的 `plugin.json` / `mcp_config.json` / `rules/AGENTS.md` / `skills/` 与 Codex 所需的 `.codex-plugin/plugin.json` / `.mcp.json` / `skills/`。
+
 ### 作为 DSH 插件
 
 在插件市场搜索 `dsh-ensp` 并安装，或：
@@ -340,12 +369,12 @@ npm install -g dsh-ensp
 ensp status
 ```
 
-### 作为 MCP Server
+### 作为通用 MCP Server
 
 ```json
 {
   "mcpServers": {
-    "ensp": {
+    "dsh-ensp": {
       "command": "npx",
       "args": ["-y", "dsh-ensp", "mcp"]
     }
@@ -353,7 +382,12 @@ ensp status
 }
 ```
 
-提供 17 个工具：`ensp_status`、`ensp_build_topology`、`ensp_open`、`ensp_start`、`ensp_stop`、`ensp_apply`、`ensp_apply_dir`、`ensp_query`、`ensp_probe`、`ensp_show`、`ensp_images`、`ensp_doctor`、`ensp_verify`、`ensp_report`、`ensp_scenarios`、`ensp_scenario`、`ensp_preset_config`。
+提供 **21 个工具**（含 MCP `annotations` 只读/变更标记）、**3 类只读资源**（`ensp://models`、`ensp://scenarios`、`ensp://scenarios/{id}`）与 **3 个内置 Prompt 工作流**（`ensp-full-lab`、`ensp-troubleshoot`、`ensp-custom-lab`）：
+
+- 环境与窗口：`ensp_doctor`、`ensp_status`、`ensp_images`、`ensp_probe`、`ensp_show`
+- 拓扑与场景：`ensp_scenarios`、`ensp_scenario`、`ensp_build_topology`、`ensp_inspect_topology`、`ensp_preset_config`
+- 启动与配置：`ensp_open`、`ensp_start`、`ensp_stop`、`ensp_apply`、`ensp_apply_dir`、`ensp_backup`
+- 观测、收敛与交付：`ensp_query`、`ensp_wait`、`ensp_verify`（支持 50 个内置场景与自定义断言 `checks`）、`ensp_report`、`ensp_run_lab`（全自动端到端编排）
 
 ## 环境要求
 

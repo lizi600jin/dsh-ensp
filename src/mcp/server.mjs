@@ -2,24 +2,28 @@
 /**
  * MCP server for dsh-ensp.
  *
- * Exposes the same core as the CLI so any MCP client (Claude Desktop, Cursor, the
- * DeepSeek Harness, …) can drive an eNSP lab conversationally.
+ * Exposes the full eNSP automation surface over stdio JSON-RPC 2.0 so
+ * Antigravity, OpenAI Codex, Claude Desktop, Cursor, and any other MCP client
+ * can drive an eNSP lab end to end.
  *
- * Transport: stdio with newline-delimited JSON-RPC 2.0. That is the subset every
- * MCP client speaks; no SDK dependency is required, which keeps the published
- * package small and makes the wire format visible for debugging.
+ * Capabilities:
+ *   - tools     (21 tools with JSON Schema `required` fields + MCP annotations)
+ *   - resources (`ensp://models`, `ensp://scenarios`, `ensp://scenarios/<id>`)
+ *   - prompts   (`ensp-full-lab`, `ensp-troubleshoot`, `ensp-custom-lab`)
  *
- * Tools are intentionally coarse: each one maps to an operation a network engineer
- * would describe out loud ("build a two-PC lab", "start the devices"), and every
- * one returns structured JSON instead of prose so the model can reason over it.
+ * Zero external dependencies: keeps the published npm tarball small and startup
+ * fast on Windows.
  *
  * @module dsh-ensp/mcp
  */
 
-import { readFile, writeFile, readdir } from 'node:fs/promises'
+import { realpathSync } from 'node:fs'
+import { readFile, readdir } from 'node:fs/promises'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
-import { buildTopology, twoPcLab, twoPcLabConfig, autoLayout } from '../core/build.mjs'
+import { buildTopology, twoPcLab, twoPcLabConfig, autoLayout, MODEL_SPECS } from '../core/build.mjs'
+import { describePorts } from '../core/models.mjs'
 import { readTopology, writeTopology, summarise } from '../core/topology.mjs'
 import {
   LAB_IDS,
@@ -41,10 +45,11 @@ import {
 } from '../core/launcher.mjs'
 import { calibrateAnchors, inspectAnchors, DEFAULT_ANCHORS } from '../core/calibrate.mjs'
 import { doctor, modelsOf } from '../core/doctor.mjs'
-import { runAcceptance, hasChecks, EXPECTATIONS, formatAcceptance } from '../core/acceptance.mjs'
+import { runAcceptance, hasChecks, formatAcceptance } from '../core/acceptance.mjs'
 import { curriculumFor, renderCurriculum, searchCurriculum } from '../core/curriculum.mjs'
 import { pushConfig, pushConfigMany, queryDevice } from '../core/provision.mjs'
 import { writeReport } from '../core/report.mjs'
+import { inspectTopology, backupConfigs, waitForCondition, runLabWorkflow } from '../core/workflow.mjs'
 import { SCENARIOS, SCENARIO_IDS, byLevel, renderScenario, searchScenarios } from '../core/presets.mjs'
 import { PACKAGE_NAME, VERSION } from '../core/version.mjs'
 import { TOOL_SPECS, toInputSchema } from '../tools.mjs'
@@ -54,9 +59,8 @@ const SERVER_INFO = { name: PACKAGE_NAME, version: VERSION }
 /**
  * Tool handlers, keyed by name.
  *
- * The names, descriptions and parameter schemas live in `../tools.mjs` so the MCP
- * table and the DSH plugin table cannot drift apart. Only the implementations stay
- * here, because the two front ends return different shapes.
+ * Names, descriptions, parameter schemas and MCP annotations live in
+ * `../tools.mjs` so the MCP table and the DSH plugin table cannot drift apart.
  */
 const HANDLERS = {
   async ensp_status({ topology }) {
@@ -84,6 +88,7 @@ const HANDLERS = {
     return out
   },
   async ensp_build_topology(args) {
+    if (!args.path) throw new Error('path is required')
     let topo
     if (args.scenario) {
       if (!hasLab(args.scenario)) {
@@ -112,11 +117,17 @@ const HANDLERS = {
       ...(support.ok ? {} : { unsupportedDevices: support.blocked }),
     }
   },
+  async ensp_inspect_topology({ topology }) {
+    if (!topology) throw new Error('topology is required')
+    return inspectTopology(topology)
+  },
   async ensp_open({ topology }) {
+    if (!topology) throw new Error('topology is required')
     const launched = await launchEnsp({ topology: path.resolve(topology) })
     return { pid: launched.pid, hwnd: launched.hwnd, reused: Boolean(launched.reused) }
   },
   async ensp_start(args) {
+    if (!args.topology) throw new Error('topology is required')
     const topo = await readTopology(path.resolve(args.topology))
     const hwnd = args.hwnd ?? locateWindow(enspPid())
     if (!hwnd) throw new Error('eNSP window not found; call ensp_open first')
@@ -141,7 +152,8 @@ const HANDLERS = {
     return { clicked: r.ok, anchors: r.anchors, detail: r.detail }
   },
   async ensp_apply({ device, port, script, save }) {
-    const r = await pushConfig({ device, port, script, save: Boolean(save) })
+    if (!port) throw new Error('port is required')
+    const r = await pushConfig({ device: device ?? 'device', port, script: script ?? '', save: Boolean(save) })
     return {
       ok: r.ok,
       applied: r.applied,
@@ -152,6 +164,7 @@ const HANDLERS = {
     }
   },
   async ensp_apply_dir(args) {
+    if (!args.directory || !args.topology) throw new Error('directory and topology are required')
     const topo = await readTopology(path.resolve(args.topology))
     const consoles = new Map(topo.devices.filter((d) => d.comPort).map((d) => [d.name, d.comPort]))
     const files = (await readdir(args.directory)).filter((f) => /\.(cfg|txt)$/i.test(f))
@@ -174,8 +187,15 @@ const HANDLERS = {
     }
   },
   async ensp_query({ port, command }) {
+    if (!port || !command) throw new Error('port and command are required')
     const r = await queryDevice({ port, command })
     return { ok: r.ok, output: r.output, error: r.error }
+  },
+  async ensp_wait(args) {
+    return waitForCondition(args)
+  },
+  async ensp_backup(args) {
+    return backupConfigs(args)
   },
   async ensp_probe({ hwnd }) {
     const target = hwnd ?? locateWindow(enspPid())
@@ -231,10 +251,10 @@ const HANDLERS = {
     if (topology) models = modelsOf(await readTopology(topology))
     return doctor({ models, deep: deep !== false })
   },
-  async ensp_verify({ scenario, topology, timeout, wait }) {
-    if (!scenario) throw new Error('scenario is required')
+  async ensp_verify({ scenario, checks, topology, timeout, wait }) {
+    if (!scenario && !(checks && checks.length)) throw new Error('scenario or checks is required')
     if (!topology) throw new Error('topology is required: pass the .topo file that is running')
-    const report = await runAcceptance({ id: scenario, topology, timeoutMs: timeout, waitMs: wait })
+    const report = await runAcceptance({ id: scenario, checks, topology, timeoutMs: timeout, waitMs: wait })
     return {
       ...report,
       verified: report.ok !== null,
@@ -261,6 +281,9 @@ const HANDLERS = {
       checks: result.evidence.checks.length,
     }
   },
+  async ensp_run_lab(args) {
+    return runLabWorkflow(args)
+  },
 }
 
 /**
@@ -271,9 +294,170 @@ const HANDLERS = {
 export const TOOLS = TOOL_SPECS.map((spec) => ({
   name: spec.name,
   description: spec.description,
-  inputSchema: toInputSchema(spec.params),
+  inputSchema: toInputSchema(spec.params, spec.required),
+  annotations: spec.annotations,
   run: HANDLERS[spec.name],
 }))
+
+// ---------------------------------------------------------------------------
+// MCP Resources
+// ---------------------------------------------------------------------------
+
+export const RESOURCES = [
+  {
+    uri: 'ensp://models',
+    name: 'Supported eNSP Device Models',
+    description: 'Every supported eNSP model and its valid VRP interface names and console support.',
+    mimeType: 'application/json',
+  },
+  {
+    uri: 'ensp://scenarios',
+    name: 'Built-in eNSP Scenarios',
+    description: `All ${SCENARIO_IDS.length} built-in Huawei eNSP lab scenarios with difficulty, blueprint, and assertion availability.`,
+    mimeType: 'application/json',
+  },
+]
+
+export const RESOURCE_TEMPLATES = [
+  {
+    uriTemplate: 'ensp://scenarios/{id}',
+    name: 'eNSP Scenario Brief',
+    description: 'Detailed configuration plan, addressing blueprint, and official curriculum mapping for one scenario.',
+    mimeType: 'text/markdown',
+  },
+]
+
+export function readResource(uri) {
+  if (uri === 'ensp://models') {
+    const data = Object.entries(MODEL_SPECS).map(([model, spec]) => ({
+      model,
+      console: Boolean(spec.console),
+      ports: describePorts(model),
+      groups: spec.groups,
+    }))
+    return [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }]
+  }
+  if (uri === 'ensp://scenarios') {
+    const data = SCENARIO_IDS.map((id) => ({
+      id,
+      title: SCENARIOS[id].title,
+      level: SCENARIOS[id].level,
+      goal: SCENARIOS[id].goal,
+      hasTopology: hasLab(id),
+      hasAddressingConfig: hasLabConfig(id),
+      hasCuratedChecks: hasChecks(id),
+    }))
+    return [{ uri, mimeType: 'application/json', text: JSON.stringify(data, null, 2) }]
+  }
+  const m = /^ensp:\/\/scenarios\/([a-z0-9-]+)$/i.exec(uri)
+  if (m) {
+    const id = m[1]
+    if (!SCENARIOS[id]) throw new Error(`unknown scenario resource: ${uri}`)
+    const text = renderScenario(id) + renderCurriculum(id)
+    return [{ uri, mimeType: 'text/markdown', text }]
+  }
+  throw new Error(`unknown resource uri: ${uri}`)
+}
+
+// ---------------------------------------------------------------------------
+// MCP Prompts
+// ---------------------------------------------------------------------------
+
+export const PROMPTS = [
+  {
+    name: 'ensp-full-lab',
+    description: 'Run a full automated Huawei eNSP lab workflow: preflight, build topology, boot devices, push configs, verify convergence, and optionally generate a Word report.',
+    arguments: [
+      { name: 'scenario', description: 'Scenario ID (e.g. ospf-single) or natural-language requirement.', required: true },
+      { name: 'output_dir', description: 'Directory for .topo, .cfg, and optional .docx report (default: current directory).', required: false },
+    ],
+  },
+  {
+    name: 'ensp-troubleshoot',
+    description: 'Diagnose and repair an eNSP lab or environment issue (missing images, UIPI elevation, occluded window, console timeout, or protocol non-convergence).',
+    arguments: [
+      { name: 'topology', description: 'Path to the .topo file being debugged (optional).', required: false },
+      { name: 'symptom', description: 'Observed error or symptom.', required: false },
+    ],
+  },
+  {
+    name: 'ensp-custom-lab',
+    description: 'Design, build, configure, and verify a custom Huawei eNSP lab from natural-language network requirements.',
+    arguments: [
+      { name: 'requirements', description: 'Network topology, protocols, addressing, and acceptance goals.', required: true },
+    ],
+  },
+]
+
+export function getPrompt(name, args = {}) {
+  if (name === 'ensp-full-lab') {
+    const scenario = args.scenario || '<scenario-id>'
+    const outDir = args.output_dir || '.'
+    return {
+      description: 'End-to-end Huawei eNSP lab automation workflow',
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              `Run a complete automated Huawei eNSP lab for "${scenario}" using output directory "${outDir}".\n\n` +
+              'Follow this sequence:\n' +
+              '1. Inspect the scenario (`ensp_scenarios` / `ensp_scenario`) to get the topology blueprint, addressing plan, and steps.\n' +
+              '2. Build the `.topo` file (`ensp_build_topology`) and check `unsupportedDevices`.\n' +
+              '3. Run `ensp_doctor` against the `.topo` file. If any check fails, stop and show the exact fix.\n' +
+              '4. Open eNSP (`ensp_open`) and boot all devices (`ensp_start`), waiting until every console answers VRP.\n' +
+              '5. Push complete VRP configurations per device (`ensp_apply` or `ensp_run_lab`), fixing any line error reported in `failedAt`.\n' +
+              '6. Wait for convergence and run `ensp_verify` until verified (never claim pass if `verified` is false).\n' +
+              '7. Offer to generate the Word report (`ensp_report`) and back up running configs (`ensp_backup`).',
+          },
+        },
+      ],
+    }
+  }
+  if (name === 'ensp-troubleshoot') {
+    const topo = args.topology ? ` for topology "${args.topology}"` : ''
+    const symptom = args.symptom ? `\nReported symptom: ${args.symptom}` : ''
+    return {
+      description: 'Diagnose and repair eNSP environment or lab faults',
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              `Troubleshoot the Huawei eNSP environment and lab${topo}.${symptom}\n\n` +
+              '1. Run `ensp_doctor` (with `topology` if provided) and `ensp_status`.\n' +
+              '2. If a `.topo` file exists, run `ensp_inspect_topology` to verify models, links, console ports, and image availability.\n' +
+              '3. For running devices, inspect protocol state with `ensp_query` (`display ip interface brief`, `display ospf peer brief`, `display bgp peer`, `display ip routing-table`).\n' +
+              '4. Explain the root cause clearly and provide or apply the minimal fix.',
+          },
+        },
+      ],
+    }
+  }
+  if (name === 'ensp-custom-lab') {
+    const req = args.requirements || '(ask the user for topology and protocol requirements)'
+    return {
+      description: 'Design and automate a custom Huawei eNSP lab',
+      messages: [
+        {
+          role: 'user',
+          content: {
+            type: 'text',
+            text:
+              `Design, build, configure, and self-verify a custom Huawei eNSP lab for these requirements:\n${req}\n\n` +
+              '1. Read `ensp://models` to ensure every device model and VRP interface name is valid (`AR2220` GE0/0/0..2, `S5700` GE0/0/1..24, `PC` Ethernet0/0/1, `Router` Serial0/0/0..1).\n' +
+              '2. Build the `.topo` file with `ensp_build_topology`, then inspect it with `ensp_inspect_topology`.\n' +
+              '3. Run `ensp_doctor`, then `ensp_open` + `ensp_start` (or `ensp_run_lab`).\n' +
+              '4. Push per-device VRP configs and verify with custom assertions in `ensp_verify` (`checks` array) and/or `ensp_wait`.',
+          },
+        },
+      ],
+    }
+  }
+  throw new Error(`unknown prompt: ${name}`)
+}
 
 // ---------------------------------------------------------------------------
 // JSON-RPC plumbing
@@ -291,54 +475,117 @@ function replyError(id, code, message, data) {
   send({ jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } })
 }
 
-async function handle(request) {
+/**
+ * Handle one decoded JSON-RPC 2.0 request and return the response message (or
+ * `null` for notifications). Exported so unit tests can exercise the full MCP
+ * protocol in-process without spawning a child process.
+ */
+export async function dispatchRequest(request) {
+  if (!request || typeof request !== 'object') {
+    return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'invalid request' } }
+  }
   const { id, method, params } = request
+
+  // Notifications have no `id` and must never receive a response.
+  if (id === undefined) {
+    return null
+  }
 
   switch (method) {
     case 'initialize':
-      return reply(id, {
-        protocolVersion: params?.protocolVersion ?? '2024-11-05',
-        capabilities: { tools: {} },
-        serverInfo: SERVER_INFO,
-      })
-
-    case 'notifications/initialized':
-      return // notification: no response
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion: params?.protocolVersion ?? '2024-11-05',
+          capabilities: {
+            tools: {},
+            resources: {},
+            prompts: {},
+          },
+          serverInfo: SERVER_INFO,
+        },
+      }
 
     case 'tools/list':
-      return reply(id, {
-        tools: TOOLS.map((t) => ({
-          name: t.name,
-          description: t.description,
-          inputSchema: t.inputSchema,
-        })),
-      })
+      return {
+        jsonrpc: '2.0',
+        id,
+        result: {
+          tools: TOOLS.map((t) => ({
+            name: t.name,
+            description: t.description,
+            inputSchema: t.inputSchema,
+            ...(t.annotations ? { annotations: t.annotations } : {}),
+          })),
+        },
+      }
 
     case 'tools/call': {
       const tool = TOOLS.find((t) => t.name === params?.name)
-      if (!tool) return replyError(id, -32602, `unknown tool: ${params?.name}`)
+      if (!tool) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: `unknown tool: ${params?.name}` } }
+      }
       try {
         const value = await tool.run(params.arguments ?? {})
-        return reply(id, {
-          content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
-          isError: false,
-        })
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
+            isError: false,
+          },
+        }
       } catch (error) {
-        // Tool failures are reported inside the result so the model can react,
-        // rather than as a protocol error it cannot act on.
-        return reply(id, {
-          content: [{ type: 'text', text: `error: ${error.message}` }],
-          isError: true,
-        })
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: `error: ${error.message}` }],
+            isError: true,
+          },
+        }
+      }
+    }
+
+    case 'resources/list':
+      return { jsonrpc: '2.0', id, result: { resources: RESOURCES } }
+
+    case 'resources/templates/list':
+      return { jsonrpc: '2.0', id, result: { resourceTemplates: RESOURCE_TEMPLATES } }
+
+    case 'resources/read': {
+      try {
+        const contents = readResource(params?.uri)
+        return { jsonrpc: '2.0', id, result: { contents } }
+      } catch (error) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: error.message } }
+      }
+    }
+
+    case 'prompts/list':
+      return { jsonrpc: '2.0', id, result: { prompts: PROMPTS } }
+
+    case 'prompts/get': {
+      try {
+        const prompt = getPrompt(params?.name, params?.arguments)
+        return { jsonrpc: '2.0', id, result: prompt }
+      } catch (error) {
+        return { jsonrpc: '2.0', id, error: { code: -32602, message: error.message } }
       }
     }
 
     case 'ping':
-      return reply(id, {})
+      return { jsonrpc: '2.0', id, result: {} }
 
     default:
-      if (id !== undefined) return replyError(id, -32601, `method not found: ${method}`)
+      return { jsonrpc: '2.0', id, error: { code: -32601, message: `method not found: ${method}` } }
   }
+}
+
+async function handle(request) {
+  const response = await dispatchRequest(request)
+  if (response) send(response)
 }
 
 /** Start reading requests from stdin. */
@@ -367,6 +614,16 @@ export function serve() {
   process.stdin.on('end', () => process.exit(0))
 }
 
-// Run when executed directly (not when imported by the DSH plugin).
-const isMain = process.argv[1] && path.resolve(process.argv[1]) === path.resolve(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1'))
-if (isMain) serve()
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false
+  try {
+    const selfPath = realpathSync(fileURLToPath(import.meta.url))
+    const entryPath = realpathSync(path.resolve(process.argv[1]))
+    return selfPath.toLowerCase() === entryPath.toLowerCase()
+  } catch {
+    return path.resolve(process.argv[1]).toLowerCase() === path.resolve(fileURLToPath(import.meta.url)).toLowerCase()
+  }
+}
+
+// Run when executed directly (not when imported by the DSH plugin or tests).
+if (isExecutedDirectly()) serve()

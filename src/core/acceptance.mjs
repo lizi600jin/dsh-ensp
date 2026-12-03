@@ -445,10 +445,54 @@ export function consolePorts(topology) {
 }
 
 /**
- * Run a scenario's acceptance plan against a live lab.
+ * Normalise user-supplied custom checks into the same shape `planFor` emits.
+ *
+ * Accepts either nested `{ expect: { contains, ... } }` or flat `{ contains, ... }`
+ * fields so MCP / CLI callers can write concise assertions for custom topologies.
+ */
+export function buildCustomPlan(checks, { title = 'Custom Verification', devices } = {}) {
+  if (!Array.isArray(checks) || !checks.length) {
+    throw new Error('checks must be a non-empty array')
+  }
+  const normalised = checks.map((c, i) => {
+    const rawOn = c.on ?? c.device
+    if (!rawOn) throw new Error(`custom check #${i + 1} is missing device/on`)
+    if (!c.command) throw new Error(`custom check #${i + 1} is missing command`)
+    const expect = {
+      ...(c.expect ?? {}),
+      ...(c.contains !== undefined ? { contains: c.contains } : {}),
+      ...(c.notContains !== undefined ? { notContains: c.notContains } : {}),
+      ...(c.matches !== undefined ? { matches: c.matches } : {}),
+      ...(c.minLines !== undefined ? { minLines: c.minLines } : {}),
+    }
+    const asserted =
+      expect.contains !== undefined ||
+      expect.notContains !== undefined ||
+      expect.matches !== undefined ||
+      expect.minLines !== undefined
+    return {
+      id: c.id || `check-${i + 1}`,
+      on: resolveDevice(rawOn, devices),
+      command: c.command,
+      kind: asserted ? 'assert' : 'smoke',
+      asserted,
+      expect,
+    }
+  })
+  return {
+    scenario: 'custom',
+    title,
+    source: 'custom',
+    checks: normalised,
+  }
+}
+
+/**
+ * Run a scenario's acceptance plan (or a custom check list) against a live lab.
  *
  * @param {object} options
- * @param {string} options.id            scenario id
+ * @param {string} [options.id]          scenario id (optional when `checks` is provided)
+ * @param {Array<object>} [options.checks] custom acceptance checks
  * @param {string} [options.topology]    path to the running .topo (for ports)
  * @param {Map<string,number>} [options.ports] explicit device → port map
  * @param {number} [options.timeoutMs]   per-command timeout
@@ -458,7 +502,7 @@ export function consolePorts(topology) {
  * @param {Function} [options.onProgress]
  */
 export async function runAcceptance(options = {}) {
-  const { id, topology, timeoutMs = 25000, waitMs = 60000, intervalMs = 3000, onProgress } = options
+  const { id, checks: customChecks, topology, timeoutMs = 25000, waitMs = 60000, intervalMs = 3000, onProgress } = options
   // Injectable so the convergence loop can be tested without a live lab.
   const query = options.query ?? queryDevice
   let ports = options.ports
@@ -468,7 +512,24 @@ export async function runAcceptance(options = {}) {
     parsed = await readTopology(topology)
     ports = consolePorts(parsed)
   }
-  const plan = planFor(id, { devices: parsed ? [...ports.keys()] : [...(ports?.keys() ?? [])] })
+  const devices = parsed ? [...ports.keys()] : [...(ports?.keys() ?? [])]
+  let plan
+  if (customChecks && customChecks.length) {
+    const custom = buildCustomPlan(customChecks, { devices })
+    if (id) {
+      const base = planFor(id, { devices })
+      plan = {
+        ...base,
+        source: base.source === 'curated' ? 'curated+custom' : 'custom',
+        checks: [...base.checks, ...custom.checks],
+      }
+    } else {
+      plan = custom
+    }
+  } else {
+    if (!id) throw new Error('runAcceptance needs either a scenario id or custom checks')
+    plan = planFor(id, { devices })
+  }
   const results = []
   for (const check of plan.checks) {
     const port = check.on === undefined ? undefined : ports.get(check.on)

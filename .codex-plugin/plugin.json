@@ -1,0 +1,46 @@
+{
+  "name": "dsh-ensp",
+  "version": "0.9.0",
+  "description": "Automate Huawei eNSP network labs end-to-end: build or inspect .topo topologies, boot devices, push VRP configs with per-command error checks, verify convergence, and generate Word reports.",
+  "author": {
+    "name": "lizi600jin",
+    "url": "https://github.com/lizi600jin"
+  },
+  "homepage": "https://github.com/lizi600jin/dsh-ensp#readme",
+  "repository": "https://github.com/lizi600jin/dsh-ensp",
+  "license": "GPL-3.0-or-later",
+  "keywords": [
+    "ensp",
+    "huawei",
+    "vrp",
+    "network-simulation",
+    "mcp",
+    "automation",
+    "ospf",
+    "bgp",
+    "vlan"
+  ],
+  "skills": "./skills/",
+  "mcpServers": "./.mcp.json",
+  "interface": {
+    "displayName": "Huawei eNSP Lab Automation",
+    "shortDescription": "Build, boot, configure, and verify Huawei eNSP labs",
+    "longDescription": "End-to-end automation for Huawei eNSP on Windows: generate or inspect .topo files, preflight environment and device images, boot devices with per-console readiness checks, push VRP configurations one command at a time, verify protocol convergence, back up running configs, and export Word (.docx) lab reports.",
+    "developerName": "lizi600jin",
+    "category": "Developer Tools",
+    "capabilities": [
+      "Interactive",
+      "Read",
+      "Write"
+    ],
+    "websiteURL": "https://github.com/lizi600jin/dsh-ensp#readme",
+    "defaultPrompt": [
+      "Build, boot, configure, and verify an ospf-single lab in Huawei eNSP",
+      "Run ensp_doctor to check my eNSP environment and installed device images",
+      "Inspect lab.topo, configure devices, verify convergence, and export a Word report"
+    ],
+    "brandColor": "#2563EB",
+    "composerIcon": "./assets/icon.webp",
+    "logo": "./assets/icon.webp"
+  }
+}

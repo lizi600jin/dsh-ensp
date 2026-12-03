@@ -1,0 +1,11 @@
+# Huawei eNSP Automation Rules
+
+Follow these domain invariants whenever working with Huawei eNSP labs through the `dsh-ensp` MCP tools or `ensp` CLI:
+
+1. **Preflight before GUI actions.** Run `ensp_doctor` (with `topology` when a `.topo` file exists) before launching eNSP on a new machine or after any launch/start failure. If a check fails, report the exact `fix` instead of retrying blindly.
+2. **Never guess VRP interface names.** Interface numbering depends on the model (`AR2220`: `GigabitEthernet0/0/0..2`, `S5700`: `GigabitEthernet0/0/1..24`, `PC`: `Ethernet0/0/1`, `Router`: `Serial0/0/0..1` + `GigabitEthernet0/0/0..1`). Check `ensp_inspect_topology` or the `ensp://models` resource before building topologies or writing configs.
+3. **Check `unsupportedDevices` before launching.** If `ensp_build_topology` or `ensp_inspect_topology` reports missing plugin images (e.g., `USG6000V`, `NE40E`, `CE6800`), stop and inform the user (or help install the image with `ensp_images`) rather than launching eNSP, because eNSP exits silently on missing images.
+4. **Windows privilege & visibility requirements.** Launching/starting devices injects mouse input into eNSP, which runs elevated (Administrator). If `input-injection` fails or a click is refused due to window occlusion, instruct the user to run the agent/terminal as Administrator and bring the eNSP window to the front (`ensp_show`).
+5. **Never fake verification.** Treat configuration push (`ensp_apply`) as delivery, not proof. Always verify with `ensp_verify` (using scenario assertions or custom `checks`) or `ensp_wait`. When `ensp_verify` returns `verified: false` (`ok: null`), explicitly report the lab as **unverified**, never as passed.
+6. **Inspect actual device errors on failure.** When `ensp_apply` returns `ok: false`, read `failedAt.line`, `failedAt.command`, `failedAt.error`, and `failedAt.output`, fix the offending VRP syntax or view transition, and re-apply cleanly (idempotent "already exists" lines are skipped automatically).
+7. **Prefer non-hardcoded paths.** Never hardcode developer-specific drive letters or eNSP install directories; rely on automatic registry/PATH/environment detection (`DSH_ENSP_EXE`, `ENSP_EXE`, `DSH_VBOX`, `ENSP_VBOX`).

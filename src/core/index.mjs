@@ -39,6 +39,7 @@ export {
   writeTopology,
   serialiseTopology,
   summarise,
+  renderTopologyMermaid,
 } from './topology.mjs'
 
 export {
@@ -83,6 +84,8 @@ export {
 export {
   EXPECTATIONS,
   evaluateAssertion,
+  withoutEcho,
+  buildCustomPlan,
   planFor,
   resolveDevice,
   hasChecks,
@@ -165,3 +168,23 @@ export {
   buildReportBlocks,
   writeReport,
 } from './report.mjs'
+
+export {
+  inspectTopology,
+  backupConfigs,
+  waitForCondition,
+  runLabWorkflow,
+  WAIT_PRESETS,
+} from './workflow.mjs'
+
+export {
+  resolveMcpCommand,
+  isTransientPackageRoot,
+  buildAntigravityMcpConfig,
+  buildCodexMcpJson,
+  buildCodexTomlSection,
+  upsertCodexToml,
+  setupAntigravity,
+  setupCodex,
+  renderMcpSnippets,
+} from './setup.mjs'

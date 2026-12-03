@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "dsh-ensp": {
+      "command": "npx",
+      "args": ["-y", "dsh-ensp", "mcp"]
+    }
+  }
+}

@@ -53,6 +53,7 @@ import {
 import { calibrateAnchors, inspectAnchors } from '../core/calibrate.mjs'
 import { pushConfig, pushConfigMany, queryDevice } from '../core/provision.mjs'
 import { writeReport } from '../core/report.mjs'
+import { inspectTopology, backupConfigs, waitForCondition, runLabWorkflow } from '../core/workflow.mjs'
 import { SCENARIOS, SCENARIO_IDS, renderScenario, searchScenarios, byLevel } from '../core/presets.mjs'
 import { doctor, modelsOf } from '../core/doctor.mjs'
 import { runAcceptance, hasChecks } from '../core/acceptance.mjs'
@@ -213,6 +214,22 @@ const OUTPUTS = {
     },
   },
 
+  ensp_inspect_topology: {
+    schema: obj({
+      path: req(str()),
+      devices: req(num()),
+      links: req(num()),
+      supported: req(bool()),
+      summary: req(str()),
+      mermaid: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      if (value.error) return text(value.error)
+      return text(`${value.path} (${value.devices} devices, ${value.links} links)\n\n${value.summary}\n\n\`\`\`mermaid\n${value.mermaid}\n\`\`\``)
+    },
+  },
+
   ensp_open: {
     schema: obj({
       pid: req(num()),
@@ -293,6 +310,43 @@ const OUTPUTS = {
     render(args, value) {
       if (!value.ok) return text(`${args.command} failed: ${value.error ?? 'unknown error'}`)
       return text(value.output)
+    },
+  },
+
+  ensp_wait: {
+    schema: obj({
+      ok: req(bool()),
+      converged: req(bool()),
+      command: req(str()),
+      attempts: req(num()),
+      waitedMs: req(num()),
+      why: req(str()),
+      output: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      if (value.error) return text(`wait failed (${value.command}): ${value.error}`)
+      const sec = (value.waitedMs / 1000).toFixed(1)
+      const head = value.converged
+        ? `converged after ${sec}s (${value.attempts} attempt(s)): ${value.why}`
+        : `timed out after ${sec}s (${value.attempts} attempt(s)): ${value.why}`
+      return text([head, value.output].filter(Boolean).join('\n\n'))
+    },
+  },
+
+  ensp_backup: {
+    schema: obj({
+      ok: req(bool()),
+      captured: req(num()),
+      total: req(num()),
+      outDir: req(str()),
+      summary: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      if (value.error) return text(value.error)
+      const dest = value.outDir ? ` -> ${value.outDir}` : ''
+      return text(`backed up ${value.captured}/${value.total} devices${dest}\n\n${value.summary}`)
     },
   },
 
@@ -431,6 +485,22 @@ const OUTPUTS = {
       )
     },
   },
+
+  ensp_run_lab: {
+    schema: obj({
+      ok: req(bool()),
+      failedPhase: req(str()),
+      topology: req(str()),
+      summary: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      if (!value.ok) {
+        return text(`lab workflow stopped at [${value.failedPhase || 'unknown'}]: ${value.error}\n\n${value.summary}`.trim())
+      }
+      return text(`lab workflow succeeded (${value.topology})\n\n${value.summary}`.trim())
+    },
+  },
 }
 
 // ---------------------------------------------------------------------------
@@ -498,6 +568,28 @@ const EXEC = {
       devices: info.devices,
       links: info.links,
       consoles: JSON.stringify(info.consoles) + detail + warning,
+    }
+  },
+
+  async ensp_inspect_topology({ topology }) {
+    if (!topology) throw new Error('topology is required')
+    const info = await inspectTopology(topology)
+    const devLines = info.deviceList.map(
+      (d) => `  ${d.name.padEnd(10)} ${d.model.padEnd(10)} ${d.comPort ? `:${d.comPort}` : '(no console)'}  [${d.ports}]`,
+    )
+    const linkLines = info.linkList.map(
+      (l) => `  ${l.a} ${l.aPort} <--> ${l.b} ${l.bPort} (${l.media})`,
+    )
+    const warnLines = info.unsupportedDevices.length
+      ? ['', 'UNSUPPORTED on this machine:', ...info.unsupportedDevices.map((b) => `  ${b.name} (${b.model}): ${b.reason}`)]
+      : []
+    return {
+      path: info.path,
+      devices: info.devices,
+      links: info.links,
+      supported: info.supported,
+      summary: ['Devices:', ...devLines, '', 'Links:', ...linkLines, ...warnLines].join('\n'),
+      mermaid: info.mermaid,
     }
   },
 
@@ -589,6 +681,34 @@ const EXEC = {
     if (!args.port || !args.command) throw new Error('port and command are required')
     const r = await queryDevice({ port: args.port, command: args.command })
     return { ok: r.ok, output: r.output, error: r.error ?? '' }
+  },
+
+  async ensp_wait(args) {
+    const r = await waitForCondition(args)
+    return {
+      ok: r.ok,
+      converged: r.converged,
+      command: r.command,
+      attempts: r.attempts,
+      waitedMs: r.waitedMs,
+      why: r.why ?? '',
+      output: r.output ?? '',
+      error: r.error ?? '',
+    }
+  },
+
+  async ensp_backup(args) {
+    const r = await backupConfigs(args)
+    const summary = r.configs
+      .map((c) => (c.ok ? `ok    ${c.device}  ${c.lines} lines${c.file ? `  ${c.file}` : ''}` : `FAIL  ${c.device}  ${c.error}`))
+      .join('\n')
+    return {
+      ok: r.ok,
+      captured: r.captured,
+      total: r.total,
+      outDir: r.outDir ?? '',
+      summary,
+    }
   },
 
   async ensp_probe(args = {}) {
@@ -713,11 +833,12 @@ const EXEC = {
     }
   },
 
-  async ensp_verify({ scenario, topology, timeout, wait }) {
-    if (!scenario) throw new Error('scenario is required')
+  async ensp_verify({ scenario, checks, topology, timeout, wait }) {
+    if (!scenario && !(checks && checks.length)) throw new Error('scenario or checks is required')
     if (!topology) throw new Error('topology is required: pass the .topo file that is running')
     const report = await runAcceptance({
       id: scenario,
+      checks,
       topology: path.resolve(topology),
       timeoutMs: timeout,
       waitMs: wait,
@@ -767,6 +888,31 @@ const EXEC = {
       verdict: verdictText,
       devices: result.evidence.devices.length,
       checks: result.evidence.checks.length,
+    }
+  },
+
+  async ensp_run_lab(args) {
+    const r = await runLabWorkflow(args)
+    const lines = []
+    if (r.phases.topology) lines.push(`topology (${r.phases.topology.action}): ${r.phases.topology.devices} devices, ${r.phases.topology.links} links`)
+    if (r.phases.doctor) lines.push(`doctor: ${r.phases.doctor.ok ? 'ok' : `failed (${r.phases.doctor.failed.join(', ')})`}`)
+    if (r.phases.open) lines.push(`open: pid ${r.phases.open.pid}, hwnd ${r.phases.open.hwnd}`)
+    if (r.phases.start) lines.push(`start: ${r.phases.start.ready}/${r.phases.start.total} ready`)
+    if (r.phases.apply) lines.push(`apply: ${r.phases.apply.configured}/${r.phases.apply.total} configured`)
+    if (r.phases.verify) {
+      lines.push(
+        `verify: ${r.phases.verify.passed}/${r.phases.verify.total} passed` +
+          (r.phases.verify.failed ? `, ${r.phases.verify.failed} failed` : '') +
+          (r.phases.verify.unverified ? `, ${r.phases.verify.unverified} unverified` : ''),
+      )
+    }
+    if (r.phases.report) lines.push(`report: ${r.phases.report.path} (${r.phases.report.bytes} bytes)`)
+    return {
+      ok: r.ok,
+      failedPhase: r.failedPhase ?? '',
+      topology: r.topology ?? '',
+      summary: lines.join('\n'),
+      error: r.error ?? '',
     }
   },
 }

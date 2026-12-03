@@ -1,0 +1,25 @@
+{
+  "mcpServers": {
+    "dsh-ensp": {
+      "command": "npx",
+      "args": ["-y", "dsh-ensp", "mcp"],
+      "startup_timeout_sec": 30,
+      "tool_timeout_sec": 300,
+      "env_vars": [
+        "DSH_ENSP_EXE",
+        "ENSP_EXE",
+        "DSH_ENSP_ROOT",
+        "ENSP_ROOT",
+        "DSH_VBOX",
+        "ENSP_VBOX",
+        "VBOX_MSI_INSTALL_PATH",
+        "VBOX_INSTALL_PATH",
+        "PATH",
+        "USERPROFILE",
+        "LOCALAPPDATA",
+        "TEMP",
+        "TMP"
+      ]
+    }
+  }
+}

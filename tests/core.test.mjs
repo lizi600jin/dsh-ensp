@@ -224,7 +224,7 @@ test('DSH tool definitions satisfy the harness schema contract', async () => {
   const plugin = await import('../src/dsh/index.mjs')
   plugin.apply(ctx)
 
-  assert.equal(registered.length, 17, 'expected 17 tools')
+  assert.equal(registered.length, 21, 'expected 21 tools')
 
   const violations = (node, path = 's') => {
     const bad = []
@@ -264,7 +264,7 @@ test('the MCP and DSH tool tables stay in step', async () => {
 
   const { TOOLS } = await import('../src/mcp/server.mjs')
 
-  assert.equal(TOOLS.length, 17, 'expected 17 tools')
+  assert.equal(TOOLS.length, 21, 'expected 21 tools')
   assert.deepEqual(captured.map((t) => t.name), TOOLS.map((t) => t.name))
 
   for (const dshTool of captured) {
@@ -293,6 +293,33 @@ test('tool parameter schemas are not shared between the two front ends', async (
   const mcpNode = TOOLS[0].inputSchema.properties.topology
   assert.notStrictEqual(dshNode, mcpNode)
   assert.deepEqual(dshNode, mcpNode, 'the copies must still carry the same schema')
+})
+
+test('every tool spec compiles under the host schema compiler', async () => {
+  // Three tool specifications describe nested objects (a device entry, the
+  // optional pc block inside it, and a link entry). DSH 0.2.2 compiles
+  // parameters through its own schema compiler, and that compiler rejects any
+  // explicit object node that leaves additionalProperties open:
+  //
+  //   unsupported JSON schema: parameters.devices.items.additionalProperties
+  //   must be explicitly true or false
+  //
+  // Registration would throw, so the whole plugin would fail to load on a
+  // runtime that enforces the rule. Asserting the rule here catches a new nested
+  // node at the point it is written instead of at install time on a user machine.
+  const { TOOL_SPECS } = await import('../src/tools.mjs')
+
+  const open = []
+  const walk = (node, path) => {
+    if (!node || typeof node !== 'object') return
+    if (Array.isArray(node)) return node.forEach((child, i) => walk(child, `${path}[${i}]`))
+    if (node.type === 'object' && typeof node.additionalProperties !== 'boolean') open.push(path)
+    for (const [key, value] of Object.entries(node)) walk(value, `${path}.${key}`)
+  }
+  for (const spec of TOOL_SPECS) walk(spec.params, spec.name)
+
+  assert.deepEqual(open, [], 'explicit object nodes must declare additionalProperties')
+  assert.equal(TOOL_SPECS.length, 21, 'expected 21 tool specs')
 })
 
 test('generated topology renders (documents the zombie-process trap)', async () => {

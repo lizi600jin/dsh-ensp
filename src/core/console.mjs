@@ -296,9 +296,14 @@ export class ConsoleSession {
     const promptAt = [...text.matchAll(/[<\[][\w~\-./:]*[>\]]/g)].pop()
     if (promptAt) {
       this.#prompt = promptAt[0].trim()
-      // Learn the hostname the first time we see the user-view prompt; it is the
-      // only reliable anchor for telling `[R1-TEST]` (system) from `[R1-TEST-GE0/0/0]`.
-      this.#hostname ??= hostnameOf(this.#prompt)
+      // User view (`<host>`) always carries the exact current hostname, including
+      // after a `sysname` change; in system/sub view we only seed it once until a
+      // `sysname` command or user-view prompt tells us otherwise.
+      if (this.#prompt.startsWith('<')) {
+        this.#hostname = hostnameOf(this.#prompt)
+      } else {
+        this.#hostname ??= hostnameOf(this.#prompt)
+      }
     }
     return text
   }
@@ -338,8 +343,10 @@ export class ConsoleSession {
     const echo = command.split(/\s+/)[0]
     let output = await this.#readToPrompt(timeoutMs, entersView ? 200 : 60, echo)
 
-    // Answer at most one confirmation round; `save` and `reset` both use one.
-    if (CONFIRM_RE.test(output) && !PROMPT_RE.test(output.trimEnd())) {
+    // Answer up to two confirmation rounds (`save` may ask `[Y/N]` and then a
+    // second confirmation or filename prompt).
+    for (let round = 0; round < 2; round++) {
+      if (!CONFIRM_RE.test(output.split('\n').slice(-3).join('\n')) || PROMPT_RE.test(output.trimEnd())) break
       this.#line(answer)
       output += await this.#readToPrompt(timeoutMs)
     }
@@ -373,6 +380,17 @@ export class ConsoleSession {
     }
 
     const errorMatch = output.match(ERROR_RE)
+    // Track hostname changes immediately: `sysname R1-CORE` flips the prompt from
+    // `[Huawei]` to `[R1-CORE]`. Leaving `#hostname` pinned to `"Huawei"` made
+    // `viewOf('[R1-CORE]', 'Huawei')` misclassify system view as a sub-view.
+    if (!errorMatch) {
+      const sysnameMatch = /^\s*sysname\s+(\S+)\s*$/i.exec(command)
+      if (sysnameMatch) {
+        this.#hostname = sysnameMatch[1]
+      } else if (/^\s*undo\s+sysname\b/i.test(command) && this.#prompt) {
+        this.#hostname = hostnameOf(this.#prompt)
+      }
+    }
     const prompt = this.#prompt
     return {
       command,

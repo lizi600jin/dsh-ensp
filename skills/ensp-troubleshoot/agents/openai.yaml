@@ -1,0 +1,4 @@
+interface:
+  display_name: "eNSP Troubleshooter"
+  short_description: "Diagnose eNSP environment, images, UIPI, and VRP protocol issues"
+  default_prompt: "Run ensp_doctor and troubleshoot why my eNSP lab is not working"

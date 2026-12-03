@@ -1,0 +1,21 @@
+{
+  "name": "dsh-ensp",
+  "displayName": "Huawei eNSP Lab Automation",
+  "version": "0.9.0",
+  "description": "Automate Huawei eNSP network labs end-to-end: build or inspect .topo topologies, boot devices, push VRP configs with per-command error checks, verify convergence, and generate Word reports.",
+  "logo": "assets/icon.webp",
+  "author": {
+    "name": "lizi600jin",
+    "url": "https://github.com/lizi600jin"
+  },
+  "homepage": "https://github.com/lizi600jin/dsh-ensp#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/lizi600jin/dsh-ensp.git"
+  },
+  "suggestedPrompts": [
+    "Build, boot, configure, and verify an ospf-single lab in Huawei eNSP",
+    "Check my eNSP environment with ensp_doctor and report any missing images or permission issues",
+    "Inspect my existing lab.topo file, configure VLAN and routing, then generate a Word lab report"
+  ]
+}

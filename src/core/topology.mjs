@@ -280,3 +280,41 @@ export function summarise(topo) {
     }, {}),
   }
 }
+
+/**
+ * Render a Mermaid flowchart depicting the devices and links in a topology.
+ *
+ * Node IDs are sanitised so hostnames with spaces or punctuation never break
+ * Mermaid syntax, and labels are quoted.
+ *
+ * @param {{devices: Array<object>, links: Array<object>}} topo
+ * @returns {string}
+ */
+export function renderTopologyMermaid(topo) {
+  const lines = ['graph LR']
+  const idByName = new Map()
+  topo.devices.forEach((d, idx) => {
+    const safe = `D${idx}_${String(d.name ?? idx).replace(/[^A-Za-z0-9_]/g, '_')}`
+    idByName.set(d.name, safe)
+    const portSuffix = d.comPort ? ` :${d.comPort}` : ''
+    lines.push(`  ${safe}["${d.name} (${d.model}${portSuffix})"]`)
+  })
+  const byId = new Map(topo.devices.map((d) => [d.id, d]))
+  for (const l of topo.links) {
+    const aName = l.srcName ?? byId.get(l.srcId)?.name
+    const bName = l.dstName ?? byId.get(l.dstId)?.name
+    const aId = idByName.get(aName)
+    const bId = idByName.get(bName)
+    if (!aId || !bId) continue
+    const aPort = l.srcPort ?? (byId.get(l.srcId) ? interfaceName(byId.get(l.srcId).model, l.srcIndex) : `#${l.srcIndex}`)
+    const bPort = l.dstPort ?? (byId.get(l.dstId) ? interfaceName(byId.get(l.dstId).model, l.dstIndex) : `#${l.dstIndex}`)
+    const short = (p) =>
+      String(p ?? '')
+        .replace(/^GigabitEthernet/i, 'GE')
+        .replace(/^Ethernet/i, 'E')
+        .replace(/^Serial/i, 'S')
+    const label = `${short(aPort)} -- ${short(bPort)}${l.media && l.media !== 'Copper' ? ` (${l.media})` : ''}`
+    lines.push(`  ${aId} ---|"${label}"| ${bId}`)
+  }
+  return lines.join('\n')
+}

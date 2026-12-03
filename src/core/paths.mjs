@@ -109,37 +109,73 @@ function unexpanded(value) {
 /** Every candidate eNSP client path, in lookup order, with its source. */
 export function enspCandidates(override) {
   const out = []
-  if (override) out.push({ path: override, source: 'override' })
+  const seen = new Set()
+  const add = (candidate, source) => {
+    if (!candidate) return
+    const key = candidate.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ path: candidate, source })
+  }
+  if (override) add(override, 'override')
   for (const name of ['DSH_ENSP_EXE', 'ENSP_EXE']) {
     const v = process.env[name]
-    if (v) out.push({ path: v, source: name })
+    if (v) add(v, name)
+  }
+  for (const name of ['DSH_ENSP_ROOT', 'ENSP_ROOT']) {
+    const v = process.env[name]
+    if (v) add(path.join(v, 'eNSP_Client.exe'), name)
   }
   for (const [key, name] of ENSP_REGISTRY) {
     const value = cleanRoot(registryValue(key, name))
     if (!value) continue
     const exe = /\.exe$/i.test(value) ? value : path.join(value, 'eNSP_Client.exe')
-    out.push({ path: exe, source: `${key}\\${name}` })
+    add(exe, `${key}\\${name}`)
   }
-  for (const root of ENSP_ROOTS) out.push({ path: path.join(root, 'eNSP_Client.exe'), source: 'install root' })
+  for (const envVar of ['ProgramFiles', 'ProgramFiles(x86)']) {
+    const base = process.env[envVar]
+    if (base) add(path.join(base, 'Huawei', 'eNSP', 'eNSP_Client.exe'), `${envVar} root`)
+  }
+  for (const root of ENSP_ROOTS) add(path.join(root, 'eNSP_Client.exe'), 'install root')
   return out
 }
 
 /** Every candidate VBoxManage path, in lookup order, with its source. */
 export function vboxCandidates(override) {
   const out = []
-  if (override) out.push({ path: override, source: 'override' })
-  if (process.env.DSH_VBOX) out.push({ path: process.env.DSH_VBOX, source: 'DSH_VBOX' })
+  const seen = new Set()
+  const add = (candidate, source) => {
+    if (!candidate) return
+    const key = candidate.toLowerCase()
+    if (seen.has(key)) return
+    seen.add(key)
+    out.push({ path: candidate, source })
+  }
+  if (override) add(override, 'override')
+  for (const name of ['DSH_VBOX', 'ENSP_VBOX']) {
+    const v = process.env[name]
+    if (v) add(v, name)
+  }
+  // VirtualBox's own installer sets VBOX_MSI_INSTALL_PATH / VBOX_INSTALL_PATH.
+  for (const name of ['VBOX_MSI_INSTALL_PATH', 'VBOX_INSTALL_PATH']) {
+    const v = cleanRoot(process.env[name])
+    if (v) add(/\.exe$/i.test(v) ? v : path.join(v, 'VBoxManage.exe'), name)
+  }
   // Registry before PATH: VirtualBox always writes InstallDir, and a PATH entry
   // can belong to a second or stale copy.
   for (const [key, name] of VBOX_REGISTRY) {
     const dir = cleanRoot(registryValue(key, name))
-    if (dir) out.push({ path: path.join(dir, 'VBoxManage.exe'), source: `${key}\\${name}` })
+    if (dir) add(path.join(dir, 'VBoxManage.exe'), `${key}\\${name}`)
   }
   if (isWindows) {
     const first = firstOnPath('VBoxManage.exe')
-    if (first) out.push({ path: first, source: 'PATH' })
+    if (first) add(first, 'PATH')
   }
-  for (const p of VBOX_PATHS) out.push({ path: p, source: 'install root' })
+  for (const envVar of ['ProgramFiles', 'ProgramFiles(x86)']) {
+    const base = process.env[envVar]
+    if (base) add(path.join(base, 'Oracle', 'VirtualBox', 'VBoxManage.exe'), `${envVar} root`)
+  }
+  for (const p of VBOX_PATHS) add(p, 'install root')
   return out
 }
 

@@ -48,6 +48,8 @@ import {
 import { countLabConfigs, hasLabConfig, labConfigScript, labConfigs } from '../core/labconfig.mjs'
 import { checkTopologySupport, pluginMediaPlan, pluginModels, installPluginMedia } from '../core/compat.mjs'
 import { writeTopology } from '../core/topology.mjs'
+import { inspectTopology, backupConfigs, waitForCondition } from '../core/workflow.mjs'
+import { setupAntigravity, setupCodex, renderMcpSnippets } from '../core/setup.mjs'
 
 const C = {
   dim: (s) => `\u001b[2m${s}\u001b[0m`,
@@ -63,6 +65,9 @@ ${C.bold('ensp')} — automate Huawei eNSP labs
 ${C.bold('USAGE')}
   ensp up      <topology.topo> [--stop] [--keep-window]
   ensp apply   <config-dir> --topology <topology.topo> [--save] [--device NAME]
+  ensp inspect <topology.topo> [--mermaid] [--json]
+  ensp backup  <topology.topo> [--out <dir>] [--device NAME] [--json]
+  ensp wait    --port <N> [--preset <name> | --command <cmd>] [--target <val>] [--contains <str>] [--matches <re>]
   ensp status  [--topology <topology.topo>]
   ensp doctor  [--topology <topology.topo>] [--json] [--shallow]
   ensp verify  <scenario-id> --topology <topology.topo> [--json] [--wait MS]
@@ -72,6 +77,7 @@ ${C.bold('USAGE')}
   ensp images  [--json] [<model>] [--install <image>]
   ensp stop    [--topology <topology.topo>]
   ensp preset  [<id>] [--search <keyword>] [--syllabus <keyword>] [--topo <out.topo>] [--config] [--json]
+  ensp setup   <antigravity|codex|mcp|all> [--workspace [DIR]] [--npx] [--uninstall] [--dry-run] [--json]
   ensp mcp     (start the MCP server on stdio)
 
 ${C.bold('OPTIONS')}
@@ -90,6 +96,10 @@ ${C.bold('OPTIONS')}
   --exe PATH        full path to eNSP_Client.exe (default: auto-detect via registry and install roots)
   --vbox PATH       full path to VBoxManage.exe (default: auto-detect via PATH and install roots)
   --shallow         doctor: skip the input-injection probe
+  --workspace [DIR] setup: install into a project directory instead of global user config
+  --npx             setup: generate MCP config using npx instead of the local Node path
+  --uninstall       setup: remove installed Antigravity/Codex integration
+  --dry-run         setup: preview actions without writing any files
   --json            machine-readable output
   -h, --help        show this help
 
@@ -790,6 +800,167 @@ async function cmdReport({ positional, flags }) {
   return verdict.ok === false ? 1 : 0
 }
 
+// ---------------------------------------------------------------------- inspect
+async function cmdInspect({ positional, flags }) {
+  const topoPath = positional[0] ?? flags.topology
+  if (!topoPath) {
+    console.error(C.red('error:') + ' usage: ensp inspect <topology.topo> [--mermaid] [--json]')
+    return 2
+  }
+  if (!(await exists(topoPath))) {
+    console.error(C.red('error:') + ` no such file: ${topoPath}`)
+    return 2
+  }
+  const info = await inspectTopology(topoPath)
+  if (flags.json) {
+    console.log(JSON.stringify(info, null, 2))
+    return info.supported ? 0 : 1
+  }
+  if (flags.mermaid) {
+    console.log(info.mermaid)
+    return 0
+  }
+  console.log(`${C.bold('topology')} ${info.path} ${C.dim(`(${info.devices} devices, ${info.links} links)`)}`)
+  console.log(`\n${C.bold('devices')}`)
+  for (const d of info.deviceList) {
+    console.log(`  ${d.name.padEnd(12)} ${d.model.padEnd(10)} ${d.comPort ? `:${String(d.comPort).padEnd(6)}` : C.dim('(none) ')} ${C.dim(d.ports)}`)
+  }
+  console.log(`\n${C.bold('links')}`)
+  for (const l of info.linkList) {
+    console.log(`  ${l.a} ${C.dim(l.aPort ?? '?')}  <-->  ${l.b} ${C.dim(l.bPort ?? '?')}  ${C.dim(`(${l.media})`)}`)
+  }
+  if (!info.supported) {
+    console.log(`\n${C.yellow('unsupported devices on this machine:')}`)
+    for (const b of info.unsupportedDevices) {
+      console.log(`  ${C.red('✗')} ${b.name} (${b.model}): ${b.reason}`)
+    }
+  }
+  return info.supported ? 0 : 1
+}
+
+// ----------------------------------------------------------------------- backup
+async function cmdBackup({ positional, flags }) {
+  const topoPath = positional[0] ?? flags.topology
+  if (!topoPath) {
+    console.error(C.red('error:') + ' usage: ensp backup <topology.topo> [--out <dir>] [--device NAME] [--json]')
+    return 2
+  }
+  const devices = flags.device ? String(flags.device).split(',').map((s) => s.trim()).filter(Boolean) : undefined
+  const res = await backupConfigs({
+    topology: topoPath,
+    outDir: flags.out ? String(flags.out) : undefined,
+    devices,
+    timeoutMs: flags.timeout ? Number(flags.timeout) : undefined,
+  })
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2))
+    return res.ok ? 0 : 1
+  }
+  for (const c of res.configs) {
+    if (c.ok) {
+      console.log(`  ${C.green('✓')} ${c.device.padEnd(12)} ${c.lines} lines${c.file ? C.dim(` -> ${c.file}`) : ''}`)
+    } else {
+      console.log(`  ${C.red('✗')} ${c.device.padEnd(12)} ${c.error}`)
+    }
+  }
+  console.log(`\n${res.captured}/${res.total} device configurations captured`)
+  return res.ok ? 0 : 1
+}
+
+// ------------------------------------------------------------------------- wait
+async function cmdWait({ flags }) {
+  const port = flags.port ? Number(flags.port) : 0
+  if (!port) {
+    console.error(C.red('error:') + ' usage: ensp wait --port <N> [--preset <name> | --command <cmd>] [--target <val>] [--contains <str>] [--matches <re>]')
+    return 2
+  }
+  const res = await waitForCondition({
+    port,
+    preset: flags.preset ? String(flags.preset) : undefined,
+    target: flags.target ? String(flags.target) : undefined,
+    command: flags.command ? String(flags.command) : undefined,
+    contains: flags.contains ? String(flags.contains) : undefined,
+    notContains: flags['not-contains'] ? String(flags['not-contains']) : undefined,
+    matches: flags.matches ? String(flags.matches) : undefined,
+    timeoutMs: flags.timeout ? Number(flags.timeout) : undefined,
+    intervalMs: flags.interval ? Number(flags.interval) : undefined,
+  })
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2))
+    return res.ok ? 0 : 1
+  }
+  const sec = (res.waitedMs / 1000).toFixed(1)
+  if (res.ok) {
+    console.log(`${C.green('converged')} ${res.command} after ${sec}s (${res.attempts} attempt(s)): ${res.why}`)
+  } else {
+    console.error(`${C.red('not converged')} ${res.command} after ${sec}s (${res.attempts} attempt(s)): ${res.why}`)
+  }
+  if (res.output) console.log(C.dim(res.output))
+  return res.ok ? 0 : 1
+}
+
+// ------------------------------------------------------------------------ setup
+async function cmdSetup({ positional, flags }) {
+  const target = (positional[0] ?? '').toLowerCase()
+  if (!['antigravity', 'codex', 'mcp', 'all'].includes(target)) {
+    console.error(
+      C.red('error:') + ' usage: ensp setup <antigravity|codex|mcp|all> [--workspace [DIR]] [--npx] [--uninstall] [--dry-run] [--json]',
+    )
+    return 2
+  }
+
+  const workspaceDir = flags.workspace === true ? process.cwd() : flags.workspace ? String(flags.workspace) : null
+  const opts = {
+    workspaceDir,
+    useNpx: Boolean(flags.npx),
+    dryRun: Boolean(flags['dry-run']),
+    uninstall: Boolean(flags.uninstall),
+  }
+
+  if (target === 'mcp') {
+    const snippets = renderMcpSnippets({ useNpx: opts.useNpx })
+    if (flags.json) {
+      console.log(JSON.stringify(snippets, null, 2))
+      return 0
+    }
+    console.log(`${C.bold('Antigravity / Claude Desktop / Cursor')} (mcp_config.json):`)
+    console.log(JSON.stringify(snippets.json, null, 2))
+    console.log(`\n${C.bold('OpenAI Codex')} (~/.codex/config.toml):`)
+    console.log(snippets.codexToml)
+    return 0
+  }
+
+  const results = []
+  if (target === 'antigravity' || target === 'all') results.push(setupAntigravity(opts))
+  if (target === 'codex' || target === 'all') results.push(setupCodex(opts))
+
+  if (flags.json) {
+    console.log(JSON.stringify(results.length === 1 ? results[0] : results, null, 2))
+    return 0
+  }
+
+  for (const r of results) {
+    const prefix = r.dryRun ? C.yellow('[dry-run] ') : ''
+    if (r.target === 'antigravity') {
+      if (r.action === 'uninstall') {
+        console.log(`${prefix}${C.bold('Antigravity')} ${r.existed ? `removed ${r.pluginDir}` : `not installed at ${r.pluginDir}`}`)
+      } else {
+        console.log(`${prefix}${C.green('installed')} ${C.bold('Antigravity')} plugin (${r.scope}, mcp=${r.mcpMode}) -> ${r.pluginDir}`)
+        console.log(C.dim('  Antigravity loads plugins automatically from this directory on the next turn.'))
+      }
+    } else if (r.target === 'codex') {
+      if (r.action === 'uninstall') {
+        console.log(`${prefix}${C.bold('Codex')} config updated=${r.configUpdated}, removed ${r.removedSkills.length} skill(s)`)
+      } else {
+        console.log(`${prefix}${C.green('installed')} ${C.bold('Codex')} integration (${r.scope}, mcp=${r.mcpMode})`)
+        console.log(`  MCP config: ${r.configPath}`)
+        console.log(`  Skills:     ${r.skillsRoot} (${r.skills.map((s) => path.basename(s)).join(', ')})`)
+      }
+    }
+  }
+  return 0
+}
+
 // ------------------------------------------------------------------------- main
 async function main() {
   const { verb, positional, flags } = parseArgs(process.argv.slice(2))
@@ -807,6 +978,12 @@ async function main() {
       return cmdUp({ positional, flags })
     case 'apply':
       return cmdApply({ positional, flags })
+    case 'inspect':
+      return cmdInspect({ positional, flags })
+    case 'backup':
+      return cmdBackup({ positional, flags })
+    case 'wait':
+      return cmdWait({ positional, flags })
     case 'status':
       return cmdStatus({ positional, flags })
     case 'probe':
@@ -826,6 +1003,8 @@ async function main() {
       return cmdImages({ positional, flags })
     case 'preset':
       return cmdPreset({ positional, flags })
+    case 'setup':
+      return cmdSetup({ positional, flags })
     case 'mcp':
       return cmdMcp()
     default:
@@ -836,7 +1015,10 @@ async function main() {
 }
 
 main()
-  .then((code) => process.exit(code ?? 0))
+  .then((code) => {
+    // `ensp mcp` returns `null` to keep the stdio server running until stdin closes.
+    if (code !== null && code !== undefined) process.exit(code)
+  })
   .catch((error) => {
     console.error(C.red('error:') + ' ' + (error?.stack ?? error))
     process.exit(1)

@@ -17,11 +17,13 @@
 
 Automation for Huawei eNSP. Generates topologies, starts devices, pushes configuration in order, and checks the result of every command.
 
-Three calling modes share one core:
+Multiple front ends share one core:
 
-- CLI: scripted batch operation
-- MCP server: for Claude Desktop, Cursor and similar clients
-- DeepSeek Harness plugin: model tools inside a session
+- **Antigravity native plugin**: ships `plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, and `skills/`; install with `ensp setup antigravity`
+- **OpenAI Codex plugin / MCP + Skills**: ships `.codex-plugin/plugin.json`, `.mcp.json`, and `skills/`; install with `ensp setup codex`
+- **DeepSeek Harness (DSH) plugin**: native model tools inside a DSH session
+- **Universal MCP server**: works with Claude Desktop, Cursor, and any MCP client (Tools, Resources, Prompts)
+- **CLI & Node.js library**: scripted batch automation and custom workflows
 
 ## Features
 
@@ -325,6 +327,33 @@ Reports are produced on request. The tool never writes a file by itself after a 
 
 ## Installation
 
+### One-command setup for Antigravity & OpenAI Codex (recommended)
+
+Install globally or run via `npx`. All paths are resolved dynamically on the target machine, with no hardcoded developer paths:
+
+```console
+npm install -g dsh-ensp
+
+# Install global Antigravity plugin (~/.gemini/config/plugins/dsh-ensp)
+ensp setup antigravity
+
+# Install global OpenAI Codex MCP server + skills (~/.codex/config.toml & ~/.codex/skills/)
+ensp setup codex
+
+# Install both Antigravity and Codex
+ensp setup all
+```
+
+Options:
+
+- `--workspace [DIR]`: install scoped to a project directory (`.agents/plugins/dsh-ensp` or `.codex/config.toml` + `.agents/skills/`)
+- `--npx`: emit portable `npx -y dsh-ensp mcp` instead of binding to the local Node binary path
+- `--dry-run`: preview actions without modifying files
+- `--uninstall`: cleanly remove installed plugin / MCP config and skills
+- `ensp setup mcp`: print copy-pasteable JSON / TOML snippets only
+
+> The repository root is also directly consumable as a native plugin bundle for both Antigravity (`plugin.json`, `mcp_config.json`, `rules/AGENTS.md`, `skills/`) and Codex (`.codex-plugin/plugin.json`, `.mcp.json`, `skills/`).
+
 ### As a DSH plugin
 
 Search `dsh-ensp` in the plugin market and install it, or:
@@ -345,7 +374,7 @@ ensp status
 ```json
 {
   "mcpServers": {
-    "ensp": {
+    "dsh-ensp": {
       "command": "npx",
       "args": ["-y", "dsh-ensp", "mcp"]
     }
@@ -353,7 +382,12 @@ ensp status
 }
 ```
 
-17 tools are provided: `ensp_status`, `ensp_build_topology`, `ensp_open`, `ensp_start`, `ensp_stop`, `ensp_apply`, `ensp_apply_dir`, `ensp_query`, `ensp_probe`, `ensp_show`, `ensp_images`, `ensp_doctor`, `ensp_verify`, `ensp_report`, `ensp_scenarios`, `ensp_scenario` and `ensp_preset_config`.
+Exposes **21 tools** (with MCP `annotations`), **3 resource endpoints** (`ensp://models`, `ensp://scenarios`, `ensp://scenarios/{id}`), and **3 prompt workflows** (`ensp-full-lab`, `ensp-troubleshoot`, `ensp-custom-lab`):
+
+- Environment & window: `ensp_doctor`, `ensp_status`, `ensp_images`, `ensp_probe`, `ensp_show`
+- Topology & scenarios: `ensp_scenarios`, `ensp_scenario`, `ensp_build_topology`, `ensp_inspect_topology`, `ensp_preset_config`
+- Boot & configuration: `ensp_open`, `ensp_start`, `ensp_stop`, `ensp_apply`, `ensp_apply_dir`, `ensp_backup`
+- Observe, converge & deliver: `ensp_query`, `ensp_wait`, `ensp_verify` (50 built-in scenarios plus custom `checks`), `ensp_report`, `ensp_run_lab` (one-shot end-to-end orchestrator)
 
 ## Requirements
 

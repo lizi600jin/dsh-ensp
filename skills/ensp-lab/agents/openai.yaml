@@ -1,0 +1,4 @@
+interface:
+  display_name: "eNSP Full-Auto Lab"
+  short_description: "Build, boot, configure, verify, and report Huawei eNSP labs"
+  default_prompt: "Build, boot, configure, and verify an ospf-single lab in Huawei eNSP"
