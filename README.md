@@ -19,22 +19,31 @@
 
 ### eNSP Pro 全自动化支持（REST + STOMP WebSocket）
 
-无需浏览器自动化或外部依赖，直接通过 HTTPS REST API 与 `/web.socket` STOMP 控制台驱动本地离线 VM 或服务器版 eNSP Pro，完整兼容第三方导入的安全镜像（如 `CUSTOM-IPS`、`CUSTOM-DDOS`）：
+零外部依赖，无需浏览器自动化或 GUI 点击，直接通过 HTTPS REST API 与 `/web.socket` STOMP 1.2 控制台驱动本地离线 VM 或服务器版 eNSP Pro，完整兼容第三方导入的安全镜像（如 `CUSTOM-IPS`、`CUSTOM-DDOS`）：
 
 ```bash
-export ENSP_PRO_URL=https://<host>:8443
+export ENSP_PRO_URL=https://<your-ensp-pro-host>:8443   # 未配置时 Agent 会主动向用户询问
 
-ensp pro doctor                                      # 环境与镜像自检（含 IPS / AntiDDoS 与 STOMP 连通性）
-ensp pro status                                      # 查看沙箱列表与实机设备目录
-ensp pro deploy --name sec-lab --spec lab.json       # 自动建沙箱、排布拓扑、连线与配置 PC 属性
-ensp pro start  --name sec-lab                       # 分批启动设备并等待 STOMP 控制台就绪（自动处理首次设密/登录）
-ensp pro apply  --name sec-lab ./configs --save      # 逐行下发配置（VRP8 自动 commit，出错即停并定位行号）
-ensp pro verify --name sec-lab --checks checks.json  # 收敛重试验收
-ensp pro report --name sec-lab --out delivery.docx   # 导出六章 Word 实验交付报告
-ensp pro run    --spec lab.json --report lab.docx    # 一键完成全流程
+ensp pro doctor                                                      # 环境、登录、STOMP 与实机设备目录自检（含机型能力与第三方镜像）
+ensp pro status                                                      # 查看沙箱列表与实机可用设备目录
+ensp pro deploy --name lab1 --spec lab.json --dry-run                # 预检拓扑、接口与链路冲突（不创建沙箱）
+ensp pro deploy --name lab1 --spec lab.json                          # 创建沙箱、排布拓扑、连线并写入 PC 静态 IPv4 属性
+ensp pro deploy --sandbox 13 --replace --spec lab.json               # 原地替换已有沙箱拓扑并保留 sandboxId
+ensp pro start  --sandbox 13                                         # 分批启动设备、并发等待控制台并逐台回报就绪耗时（支持 --no-wait）
+ensp pro apply  --sandbox 13 ./configs --save                        # 逐行下发配置：YunShan OS 自动归一接口名、VRP8 自动 commit、上报跳过文件
+ensp pro verify --sandbox 13 --preset l3-switching                   # 预设/自定义断言验收（含 VLAN、Vlanif、PC ifconfig 与跨 PC ping）
+ensp pro report --sandbox 13 --preset l3-switching --out report.docx # 导出六章 Word 交付报告（含 Mermaid 拓扑与实时反推地址表）
+ensp pro run    --spec lab.json --preset l3-switching --report lab.docx  # 一键端到端全流程
 ```
 
-在 MCP / Antigravity / Codex / DSH 插件中同步暴露 12 个 `ensp_pro_*` 工具（`ensp_pro_doctor`、`ensp_pro_status`、`ensp_pro_deploy`、`ensp_pro_start`、`ensp_pro_stop`、`ensp_pro_apply`、`ensp_pro_query`、`ensp_pro_wait`、`ensp_pro_verify`、`ensp_pro_backup`、`ensp_pro_report`、`ensp_pro_run_lab`）。协议细节见 [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md)。
+核心特性亮点：
+
+- **YunShan OS 接口名自动归一**：下发前实时探测每台设备接受的接口名（如 `S6700` / `USG6306F`），自动将 `GigabitEthernet1/0/1` 等重写为 `GE1/0/1` 并在结果中透明列出 `rewrites`（可用 `--no-normalise` 关闭）。
+- **Linux PC（`PC-CLIENT` / `PC-SERVER`）bash 模式**：自动识别 `PC> ` 提示符，将 `command not found` / `bash:` 判为失败并给出提示；解析 eNSP Pro 点号对齐的 `ifconfig eth0` 输出；自动为裸 `ping` 补齐 `-c 4`。
+- **机型能力标注与语法诊断**：`pro doctor` 标注每款机型的 `syntaxFamily` 与 `capabilities`；在 `ENSP-CE` 等数据中心交换机上误下发园区交换机语法时输出明确诊断提示。
+- **5 套内置 Pro 验收预设**：`l2-switching`、`l3-switching`、`routing-ospf`、`firewall-basic`、`connectivity-ping`，延续三态诚实判定（通过 / 未验证 / 失败）。
+- **缺失环境信息主动询问**：当用户未提供 `ENSP_PRO_URL`、登录凭据或目标沙箱等无法自动探测的信息时，工具与规则会引导 Agent 主动向用户询问，绝不猜测私网 IP。
+- **全端工具同步**：在 MCP / Antigravity / Codex / DSH 插件中同步暴露 12 个 `ensp_pro_*` 工具（`ensp_pro_doctor`、`ensp_pro_status`、`ensp_pro_deploy`、`ensp_pro_start`、`ensp_pro_stop`、`ensp_pro_apply`、`ensp_pro_query`、`ensp_pro_wait`、`ensp_pro_verify`、`ensp_pro_backup`、`ensp_pro_report`、`ensp_pro_run_lab`）。协议细节见 [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md)。
 
 提供多种接入方式，共用同一套核心：
 
@@ -401,28 +410,45 @@ ensp status
 }
 ```
 
-提供 **21 个工具**（含 MCP `annotations` 只读/变更标记）、**3 类只读资源**（`ensp://models`、`ensp://scenarios`、`ensp://scenarios/{id}`）与 **3 个内置 Prompt 工作流**（`ensp-full-lab`、`ensp-troubleshoot`、`ensp-custom-lab`）：
+提供 **33 个工具**（21 个经典 eNSP + 12 个 eNSP Pro，均含 MCP `annotations` 只读/变更标记）、**4 类只读资源**（`ensp://models`、`ensp://pro-models`、`ensp://scenarios`、`ensp://scenarios/{id}`）与 **4 个内置 Prompt 工作流**（`ensp-full-lab`、`ensp-pro-full-lab`、`ensp-troubleshoot`、`ensp-custom-lab`）：
 
-- 环境与窗口：`ensp_doctor`、`ensp_status`、`ensp_images`、`ensp_probe`、`ensp_show`
-- 拓扑与场景：`ensp_scenarios`、`ensp_scenario`、`ensp_build_topology`、`ensp_inspect_topology`、`ensp_preset_config`
-- 启动与配置：`ensp_open`、`ensp_start`、`ensp_stop`、`ensp_apply`、`ensp_apply_dir`、`ensp_backup`
-- 观测、收敛与交付：`ensp_query`、`ensp_wait`、`ensp_verify`（支持 50 个内置场景与自定义断言 `checks`）、`ensp_report`、`ensp_run_lab`（全自动端到端编排）
+- 经典 eNSP — 环境与窗口：`ensp_doctor`、`ensp_status`、`ensp_images`、`ensp_probe`、`ensp_show`
+- 经典 eNSP — 拓扑与场景：`ensp_scenarios`、`ensp_scenario`、`ensp_build_topology`、`ensp_inspect_topology`、`ensp_preset_config`
+- 经典 eNSP — 启动、配置与交付：`ensp_open`、`ensp_start`、`ensp_stop`、`ensp_apply`、`ensp_apply_dir`、`ensp_backup`、`ensp_query`、`ensp_wait`、`ensp_verify`（50 个内置场景与自定义断言 `checks`）、`ensp_report`、`ensp_run_lab`
+- eNSP Pro — 全流程自动化：`ensp_pro_doctor`、`ensp_pro_status`、`ensp_pro_deploy`、`ensp_pro_start`、`ensp_pro_stop`、`ensp_pro_apply`、`ensp_pro_query`、`ensp_pro_wait`、`ensp_pro_verify`、`ensp_pro_backup`、`ensp_pro_report`、`ensp_pro_run_lab`
 
 ## 环境要求
 
-| 项 | 要求 |
-|---|---|
-| 操作系统 | Windows。eNSP 仅有 Windows 版本，插件因此只声明 `win32` |
-| eNSP | 已安装且可正常运行 |
-| Node.js | 18 或更高版本 |
-| DSH | 0.2.0 到 0.3.0 之前的版本（`engines.dsh` 决定兼容性） |
-| 权限 | 以管理员身份运行本工具与 eNSP，两者需为同一权限级别 |
+| 项 | 经典 eNSP | eNSP Pro |
+|---|---|---|
+| 运行方式 | 本地 Windows GUI + Telnet 控制台 | HTTPS REST API + `/web.socket` STOMP 控制台 |
+| 操作系统 | Windows（经典 eNSP 仅支持 Windows） | 任意可运行 Node.js 并访问 eNSP Pro HTTPS 地址的系统 |
+| 仿真器环境 | 已安装经典 eNSP 与 VirtualBox | 已启动 eNSP Pro 虚拟机或服务器，提供 `ENSP_PRO_URL`（支持自签名证书与离线包） |
+| Node.js | 18 或更高版本 | 18 或更高版本 |
+| DSH | 0.2.0 到 0.3.0 之前的版本（`engines.dsh`） | 0.2.0 到 0.3.0 之前的版本（`engines.dsh`） |
+| 权限 | 需以管理员身份运行（与经典 eNSP 同权限级） | 无需管理员权限，也无需桌面前台窗口 |
 
 eNSP 与 VirtualBox 的安装位置自动探测：先看 `--exe` / `--vbox`，再看 `DSH_ENSP_EXE` / `DSH_VBOX` 环境变量，再看注册表，再看常见安装根目录与 `PATH`。注册表读的是安装程序实际写入的位置：eNSP 在卸载项 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\eNSP` 的 `InstallPath`，VirtualBox 在 `HKLM\SOFTWARE\Oracle\VirtualBox` 的 `InstallDir`。装在非默认盘符时不必手工配置，探测失败会列出每一个尝试过的位置及其来源。
 
 系统缩放设为 125% 或 150% 时，程序会自行完成坐标换算，不需要手动调分辨率。若 eNSP 升级后按钮位置改变，执行 `ensp probe` 重新标定。
 
 ## 快速开始
+
+### eNSP Pro 快速开始
+
+```bash
+export ENSP_PRO_URL=https://<your-ensp-pro-host>:8443
+
+ensp pro doctor                                                      # 检查连接、STOMP 与可用机型（含第三方 IPS/AntiDDoS）
+ensp pro deploy --name lab1 --preset two-pc --dry-run                # 预检拓扑（不建沙箱）
+ensp pro deploy --name lab1 --preset two-pc                          # 部署沙箱、连线与 PC 地址
+ensp pro start  --name lab1                                          # 启动设备并等待控制台就绪
+ensp pro apply  --name lab1 ./configs --save                         # 下发配置（自动适配 YunShan OS 接口名）
+ensp pro verify --name lab1 --preset l3-switching                    # 自动验收（VLAN / Vlanif / PC ifconfig / ping）
+ensp pro report --name lab1 --preset l3-switching --out lab1.docx    # 生成六章 Word 交付报告
+```
+
+### 经典 eNSP 快速开始
 
 在管理员身份下执行（见上文“运行权限”）：
 
@@ -477,6 +503,7 @@ ensp stop
 
 | 文档 | 内容 |
 |---|---|
-| [`docs/ENSP-FORMAT.md`](docs/ENSP-FORMAT.md) | `.topo` 格式规则 |
-| [`docs/UI-ANCHORS.md`](docs/UI-ANCHORS.md) | 界面坐标与启动流程 |
-| [`docs/SCENARIOS.md`](docs/SCENARIOS.md) | 场景预设说明 |
+| [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md) | eNSP Pro REST API、STOMP 控制台协议与第三方镜像适配说明 |
+| [`docs/ENSP-FORMAT.md`](docs/ENSP-FORMAT.md) | 经典 eNSP `.topo` 格式规则 |
+| [`docs/UI-ANCHORS.md`](docs/UI-ANCHORS.md) | 经典 eNSP 界面坐标与启动流程 |
+| [`docs/SCENARIOS.md`](docs/SCENARIOS.md) | 50 个内置实验场景预设说明 |

@@ -19,22 +19,31 @@ End-to-end automation for Huawei **eNSP** and **eNSP Pro**. Build or deploy topo
 
 ### eNSP Pro Full Automation (REST + STOMP WebSocket)
 
-Drives local offline eNSP Pro VMs and servers directly via HTTPS REST APIs and `/web.socket` STOMP consoles with zero external dependencies and full support for third-party imported security images (`CUSTOM-IPS`, `CUSTOM-DDOS`):
+Zero external dependencies, no browser automation, and no GUI clicking. Drives local offline eNSP Pro VMs and servers directly via HTTPS REST APIs and `/web.socket` STOMP 1.2 consoles, with full support for third-party imported security images (`CUSTOM-IPS`, `CUSTOM-DDOS`):
 
 ```bash
-export ENSP_PRO_URL=https://<host>:8443
+export ENSP_PRO_URL=https://<your-ensp-pro-host>:8443   # Agents proactively ask when unset
 
-ensp pro doctor                                      # Preflight auth, STOMP, and live device catalog (incl. IPS / AntiDDoS)
-ensp pro status                                      # List sandboxes and live device types
-ensp pro deploy --name sec-lab --spec lab.json       # Create sandbox, draw devices & links, configure PCs
-ensp pro start  --name sec-lab                       # Boot devices in batches and wait for CLI prompts (auto-handles first-boot login)
-ensp pro apply  --name sec-lab ./configs --save      # Push CLI configs line by line (VRP8 auto-commit)
-ensp pro verify --name sec-lab --checks checks.json  # Convergence-aware acceptance checks
-ensp pro report --name sec-lab --out delivery.docx   # Export 6-chapter Word (.docx) delivery report
-ensp pro run    --spec lab.json --report lab.docx    # One-shot full workflow
+ensp pro doctor                                                      # Preflight auth, STOMP, and live device catalog (incl. capabilities & IPS/AntiDDoS)
+ensp pro status                                                      # List sandboxes and live device types
+ensp pro deploy --name lab1 --spec lab.json --dry-run                # Validate models, ports, and links without creating a sandbox
+ensp pro deploy --name lab1 --spec lab.json                          # Create sandbox, place devices & links, write PC static IPv4 settings
+ensp pro deploy --sandbox 13 --replace --spec lab.json               # Replace topology in-place while preserving sandboxId
+ensp pro start  --sandbox 13                                         # Staggered boot + concurrent console readiness with per-device progress (--no-wait supported)
+ensp pro apply  --sandbox 13 ./configs --save                        # Line-by-line push: YunShan OS interface auto-normalisation, VRP8 auto-commit, skipped-file reporting
+ensp pro verify --sandbox 13 --preset l3-switching                   # Preset/custom assertions (VLAN, Vlanif, PC ifconfig, cross-PC ping)
+ensp pro report --sandbox 13 --preset l3-switching --out report.docx # 6-chapter Word report with Mermaid topology and auto-inferred live addressing table
+ensp pro run    --spec lab.json --preset l3-switching --report lab.docx  # One-shot full workflow
 ```
 
-Twelve matching `ensp_pro_*` tools are published across MCP, Antigravity, Codex, and the DSH plugin. Protocol details live in [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md).
+Key eNSP Pro highlights:
+
+- **Automatic YunShan OS interface normalisation**: probes each device's accepted interface names live (`display interface brief` / `display current-configuration`) before pushing, automatically rewriting `GigabitEthernet1/0/1` → `GE1/0/1` and transparently reporting every rewrite in `rewrites` (opt-out with `--no-normalise`).
+- **Linux PC (`PC-CLIENT` / `PC-SERVER`) bash mode**: recognises the `PC> ` prompt, catches `command not found` / `bash:` as `ok: false` with actionable hints, parses eNSP Pro dot-padded `ifconfig eth0` output, and adds `-c 4` to bare `ping` commands.
+- **Model capability annotations & syntax diagnostics**: `pro doctor` labels every available model with `syntaxFamily` and `capabilities`, and `proApplyConfigs` explains campus-vs-DC syntax mismatches when campus switch commands are pushed to `ENSP-CE`.
+- **5 built-in Pro verification presets**: `l2-switching`, `l3-switching`, `routing-ospf`, `firewall-basic`, and `connectivity-ping`, preserving honest three-state verdicts (`pass` / `unverified` / `fail`).
+- **Proactive user prompting**: when user-specific inputs such as `ENSP_PRO_URL`, credentials, or target sandbox cannot be auto-detected, tools return `needsUserInput` and instruct the agent to ask the user directly rather than guessing private IPs.
+- **Synced across all front ends**: 12 `ensp_pro_*` tools (`ensp_pro_doctor`, `ensp_pro_status`, `ensp_pro_deploy`, `ensp_pro_start`, `ensp_pro_stop`, `ensp_pro_apply`, `ensp_pro_query`, `ensp_pro_wait`, `ensp_pro_verify`, `ensp_pro_backup`, `ensp_pro_report`, `ensp_pro_run_lab`) across MCP, Antigravity, Codex, and DSH. Protocol details live in [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md).
 
 Multiple front ends share one core:
 
@@ -401,28 +410,45 @@ ensp status
 }
 ```
 
-Exposes **21 tools** (with MCP `annotations`), **3 resource endpoints** (`ensp://models`, `ensp://scenarios`, `ensp://scenarios/{id}`), and **3 prompt workflows** (`ensp-full-lab`, `ensp-troubleshoot`, `ensp-custom-lab`):
+Exposes **33 tools** (21 classic eNSP + 12 eNSP Pro, all with MCP `annotations`), **4 resource endpoints** (`ensp://models`, `ensp://pro-models`, `ensp://scenarios`, `ensp://scenarios/{id}`), and **4 prompt workflows** (`ensp-full-lab`, `ensp-pro-full-lab`, `ensp-troubleshoot`, `ensp-custom-lab`):
 
-- Environment & window: `ensp_doctor`, `ensp_status`, `ensp_images`, `ensp_probe`, `ensp_show`
-- Topology & scenarios: `ensp_scenarios`, `ensp_scenario`, `ensp_build_topology`, `ensp_inspect_topology`, `ensp_preset_config`
-- Boot & configuration: `ensp_open`, `ensp_start`, `ensp_stop`, `ensp_apply`, `ensp_apply_dir`, `ensp_backup`
-- Observe, converge & deliver: `ensp_query`, `ensp_wait`, `ensp_verify` (50 built-in scenarios plus custom `checks`), `ensp_report`, `ensp_run_lab` (one-shot end-to-end orchestrator)
+- Classic eNSP — environment & window: `ensp_doctor`, `ensp_status`, `ensp_images`, `ensp_probe`, `ensp_show`
+- Classic eNSP — topology & scenarios: `ensp_scenarios`, `ensp_scenario`, `ensp_build_topology`, `ensp_inspect_topology`, `ensp_preset_config`
+- Classic eNSP — boot, configure & deliver: `ensp_open`, `ensp_start`, `ensp_stop`, `ensp_apply`, `ensp_apply_dir`, `ensp_backup`, `ensp_query`, `ensp_wait`, `ensp_verify` (50 built-in scenarios plus custom `checks`), `ensp_report`, `ensp_run_lab`
+- eNSP Pro — end-to-end automation: `ensp_pro_doctor`, `ensp_pro_status`, `ensp_pro_deploy`, `ensp_pro_start`, `ensp_pro_stop`, `ensp_pro_apply`, `ensp_pro_query`, `ensp_pro_wait`, `ensp_pro_verify`, `ensp_pro_backup`, `ensp_pro_report`, `ensp_pro_run_lab`
 
 ## Requirements
 
-| Item | Requirement |
-|---|---|
-| OS | Windows. eNSP has no other build, which is why the plugin declares `win32` only |
-| eNSP | Installed and working |
-| Node.js | 18 or newer |
-| DSH | 0.2.0 up to but not including 0.3.0 (`engines.dsh` decides compatibility) |
-| Privileges | Run both this tool and eNSP as administrator, at the same integrity level |
+| Item | Classic eNSP | eNSP Pro |
+|---|---|---|
+| Transport | Local Windows GUI + Telnet consoles | HTTPS REST API + `/web.socket` STOMP consoles |
+| OS | Windows (classic eNSP is Windows-only) | Any OS running Node.js with network access to eNSP Pro |
+| Simulator | Classic eNSP + VirtualBox installed | Running eNSP Pro VM or server with `ENSP_PRO_URL` (self-signed TLS & offline packages supported) |
+| Node.js | 18 or newer | 18 or newer |
+| DSH | 0.2.0 up to `<0.3.0` (`engines.dsh`) | 0.2.0 up to `<0.3.0` (`engines.dsh`) |
+| Privileges | Administrator (same integrity level as eNSP) | No administrator privileges or foreground desktop window required |
 
 The eNSP and VirtualBox install locations are detected automatically: `--exe` / `--vbox` first, then the `DSH_ENSP_EXE` / `DSH_VBOX` environment variables, then the registry, then the usual install roots and `PATH`. The registry entries read are the ones the installers actually write: eNSP under `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\eNSP` as `InstallPath`, VirtualBox under `HKLM\SOFTWARE\Oracle\VirtualBox` as `InstallDir`. Nothing needs configuring when either is installed on another drive, and a failed lookup lists every location it tried together with where that location came from.
 
 At 125% or 150% display scaling the tool converts coordinates itself, so no resolution change is needed. If an eNSP upgrade moves the buttons, run `ensp probe` to re-calibrate.
 
 ## Quick start
+
+### eNSP Pro quick start
+
+```bash
+export ENSP_PRO_URL=https://<your-ensp-pro-host>:8443
+
+ensp pro doctor                                                      # Check auth, STOMP, and live device catalog (incl. third-party IPS/AntiDDoS)
+ensp pro deploy --name lab1 --preset two-pc --dry-run                # Preflight topology without creating a sandbox
+ensp pro deploy --name lab1 --preset two-pc                          # Deploy sandbox, links, and PC addressing
+ensp pro start  --name lab1                                          # Start devices and wait for consoles
+ensp pro apply  --name lab1 ./configs --save                         # Push configs (auto-normalises YunShan OS interface names)
+ensp pro verify --name lab1 --preset l3-switching                    # Run preset assertions (VLAN, Vlanif, PC ifconfig, ping)
+ensp pro report --name lab1 --preset l3-switching --out lab1.docx    # Export 6-chapter Word delivery report
+```
+
+### Classic eNSP quick start
 
 Run as administrator (see "Run permissions" above):
 
@@ -477,6 +503,7 @@ Automating a graphical interface carries inherent risk, for example an occluded 
 
 | Document | Content |
 |---|---|
-| [`docs/ENSP-FORMAT.md`](docs/ENSP-FORMAT.md) | `.topo` format rules |
-| [`docs/UI-ANCHORS.md`](docs/UI-ANCHORS.md) | Interface coordinates and startup flow |
-| [`docs/SCENARIOS.md`](docs/SCENARIOS.md) | Scenario presets |
+| [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md) | eNSP Pro REST API, STOMP console protocol, and third-party image integration |
+| [`docs/ENSP-FORMAT.md`](docs/ENSP-FORMAT.md) | Classic eNSP `.topo` format rules |
+| [`docs/UI-ANCHORS.md`](docs/UI-ANCHORS.md) | Classic eNSP interface coordinates and startup flow |
+| [`docs/SCENARIOS.md`](docs/SCENARIOS.md) | 50 built-in scenario presets |
