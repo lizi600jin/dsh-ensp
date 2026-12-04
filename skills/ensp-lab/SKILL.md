@@ -75,3 +75,19 @@ Never declare a lab complete solely because `ensp_apply` succeeded.
 - Export live configs from devices with `ensp_backup` (`topology`, `outDir`) so the user has reproducible `.cfg` files.
 - Generate a 6-chapter Word delivery report with `ensp_report` (`scenario`, `topology`, `out`) when requested.
 - Only call `ensp_stop` when the user asks to shut down the lab.
+
+## Huawei eNSP Pro Workflow (REST + STOMP WebSocket)
+
+When automating an **eNSP Pro** server, use the `ensp_pro_*` MCP tools (or `ensp pro <subcommand>` CLI):
+
+0. **Proactive Clarification Gate (Ask Before Guessing):**
+   - Every user's eNSP Pro VM/server address differs. If `ENSP_PRO_URL` is not configured and the user has not stated their eNSP Pro URL, **ask the user for their server URL (e.g. `https://<ip>:8443`) first** — never guess an IP.
+   - Also ask proactively for any other user-specific input that cannot be auto-checked: credentials (only if `ensp_pro_doctor` reports `pro-auth` failed on a non-standalone server), which sandbox to reuse vs replace when multiple exist, missing third-party image paths, or custom lab addressing/report paths.
+1. **Preflight (`ensp_pro_doctor` / `ensp_pro_status`):** Verifies HTTPS reachability, standalone passwordless (or credential) auth, STOMP `/web.socket` console broker, and the live device catalog with syntax families (`ENSP-LSW` campus L2/L3 vs `ENSP-CE` CloudEngine DC switch, `ENSP-USG` YunShan OS firewall, `PC-CLIENT` Linux bash, and third-party `CUSTOM-IPS` / `CUSTOM-DDOS`).
+2. **Preview & Deploy (`ensp_pro_deploy`):** Pass `dryRun: true` first on custom labs to validate models, interfaces, link conflicts, and addressing without creating a sandbox; then deploy (pass `sandboxId` + `replaceExisting: true` to replace topology in-place while preserving `sandboxId`).
+3. **Boot & CLI Ready (`ensp_pro_start`):** Starts lightweight containers and staggered batches of heavy QEMU appliances (`USG`, `CUSTOM-IPS`, `CUSTOM-DDOS`), polls all device consoles concurrently with incremental readiness progress, and automatically handles first-boot password setup / login banners.
+4. **Configure (`ensp_pro_apply`):** Automatically discovers each live device's accepted interface spelling (e.g. YunShan OS `GE1/0/1` vs `GigabitEthernet1/0/1`) and rewrites mismatches transparently (`rewrites`), auto-commits VRP8 candidate edits (`[*host]`), reports unmatched `configDir` files in `skipped`, and gives syntax-family hints if campus commands are sent to `ENSP-CE`.
+5. **Verify & Deliver (`ensp_pro_wait`, `ensp_pro_verify`, `ensp_pro_backup`, `ensp_pro_report`, or one-shot `ensp_pro_run_lab`):**
+   - Use `ensp_pro_verify` with `preset` (`l2-switching`, `l3-switching`, `routing-ospf`, `firewall-basic`, `connectivity-ping`) or custom `checks`.
+   - On eNSP Pro PCs (`PC-CLIENT` / `PC-SERVER` / `PC-DUAL`), the console is Linux bash: use `ifconfig eth0` and `ping -c 4 <ip>` (never Windows `ipconfig`; bash `command not found` is detected and reported as `ok: false`).
+   - `ensp_pro_report` writes a 6-chapter Word (`.docx`) delivery report containing the Mermaid topology diagram and an addressing table auto-inferred from live `Vlanif` / interface / PC `ifconfig` state.

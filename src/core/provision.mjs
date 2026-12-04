@@ -95,8 +95,10 @@ export function parseScript(text) {
 export async function pushConfig({
   device,
   port,
+  openSession,
   script,
   save = false,
+  autoCommit = true,
   commandTimeoutMs = 20000,
   stopOnError = true,
   onProgress,
@@ -108,7 +110,7 @@ export async function pushConfig({
 
   let session
   try {
-    session = await openConsole({ port, label: device })
+    session = openSession ? await openSession({ device, port }) : await openConsole({ port, label: device })
     await sleep(300)
     await session.prepare()
 
@@ -218,6 +220,25 @@ export async function pushConfig({
       }
     }
 
+    // VRP8 (eNSP Pro CE/NE8000/etc.) stages changes in candidate mode (`[*host]`);
+    // automatically commit if the script left uncommitted edits.
+    if (autoCommit && session.needsCommit) {
+      const c = await session.exec('commit', { timeoutMs: Math.max(commandTimeoutMs, 30000) })
+      transcript.push({ line: 0, command: 'commit', ok: c.ok, view: c.view, prompt: c.prompt, error: c.error, output: c.output.slice(-800) })
+      if (!c.ok && stopOnError) {
+        return {
+          device,
+          ok: false,
+          applied,
+          total: commands.length,
+          failedAt: { line: 0, command: 'commit', error: c.error ?? 'commit failed', output: c.output },
+          saved: false,
+          transcript,
+          durationMs: Date.now() - started,
+        }
+      }
+    }
+
     let saved = false
     if (save) {
       await session.toUserView()
@@ -302,16 +323,16 @@ export async function pushConfigMany({ targets, concurrency = 3, onProgress, ...
  * @param {{port: number, command: string, timeoutMs?: number}} options
  * @returns {Promise<{ok: boolean, output: string, error: string|null}>}
  */
-export async function queryDevice({ port, command, timeoutMs = 25000 }) {
+export async function queryDevice({ port, openSession, device, command, timeoutMs = 25000 }) {
   let session
   try {
-    session = await openConsole({ port })
+    session = openSession ? await openSession({ device, port }) : await openConsole({ port, label: device })
     await sleep(250)
     await session.prepare()
     const r = await session.exec(command, { timeoutMs })
-    return { ok: r.ok, output: r.output, error: r.error }
+    return { ok: r.ok, output: r.output, error: r.error, shell: r.shell ?? session.shell ?? 'vrp' }
   } catch (error) {
-    return { ok: false, output: '', error: error.message }
+    return { ok: false, output: '', error: error.message, shell: session?.shell ?? 'vrp' }
   } finally {
     session?.close()
   }

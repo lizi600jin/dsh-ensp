@@ -462,7 +462,7 @@ test('MCP server supports tools with annotations/required, resources, prompts, a
   assert.equal(await dispatchRequest({ jsonrpc: '2.0', method: 'notifications/initialized' }), null)
 
   const list = await dispatchRequest({ jsonrpc: '2.0', id: 2, method: 'tools/list' })
-  assert.equal(list.result.tools.length, 21)
+  assert.equal(list.result.tools.length, 33)
   const applyTool = list.result.tools.find((t) => t.name === 'ensp_apply')
   assert.deepEqual(applyTool.inputSchema.required, ['port', 'script'])
   assert.equal(applyTool.annotations.readOnlyHint, false)

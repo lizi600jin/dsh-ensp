@@ -26,12 +26,28 @@
 
 import net from 'node:net'
 
-/** Prompt shapes: `<host>` user view, `[host]` system view, `[host-sub]` sub-view. */
-const PROMPT_RE = /[<\[][\w~\-./:]*[>\]]\s*$/
+/** Prompt shapes: `<host>` user view, `[host]` / `[~host]` / `[*host]` system view, `[host-sub]` sub-view. */
+const PROMPT_RE = /[<\[][\w~*\-./:]*[>\]]\s*$/
 
-/** Upstream tokens that mean "this command did not take effect". */
+/** Linux/bash prompt shapes used by eNSP Pro PC-CLIENT / PC-SERVER / PC-DUAL consoles (including `PC> `). */
+const BASH_PROMPT_RE = /(?:^|\n)[^\n]{0,80}(?:[#$]|(?:PC|Server|Host|Client)[\w.-]*>)\s*$/i
+
+/** Login / first-boot prompts seen on USG, IPS, AntiDDoS and VRP8 consoles. */
+const LOGIN_USER_RE = /(?:^|\n)\s*(?:Username|Login|User\s*Name)\s*:\s*$/i
+const LOGIN_PASS_RE = /(?:^|\n)\s*(?:(?:Enter|Input)\s+)?Password\s*:\s*$/i
+const CHANGE_PASS_ASK_RE = /(?:password\s+needs\s+to\s+be\s+changed|change\s+(?:the\s+)?password\s+now)[\s\S]{0,80}(?:\[Y\/N\]|\(y\/n\))/i
+const OLD_PASS_RE = /(?:old|current)\s+password\s*:\s*$/i
+const NEW_PASS_RE = /(?:new|enter\s+(?:the\s+)?(?:login\s+)?)\s*password\s*:\s*$/i
+const CONFIRM_PASS_RE = /confirm\s+(?:new\s+|the\s+)?password\s*:\s*$/i
+const PRESS_ENTER_RE = /(?:please\s+press\s+enter|press\s+any\s+key\s+to\s+get\s+started|user\s+interface\s+con0\s+is\s+available)/i
+
+/** Upstream VRP tokens that mean "this command did not take effect". */
 const ERROR_RE =
   /(?:^|\n)\s*(?:Error:|Unrecognized command|Incomplete command|Wrong parameter found|Too many parameters|Ambiguous command|Invalid input|Permission denied)/i
+
+/** Linux bash / BusyBox error patterns seen on eNSP Pro PC consoles. */
+const BASH_ERROR_RE =
+  /(?:^|\n)\s*(?:(?:-\w*sh|bash|sh|ash|\/bin\/(?:ba)?sh):[^\n]*(?:command not found|No such file or directory|Permission denied|syntax error|not found)|[^\n]*:\s*command not found|[^\n]*:\s*No such file or directory|[^\n]*:\s*Operation not permitted|Cannot find device\b|SIOC[A-Z]+:[^\n]*|invalid option\b|unrecognized option\b|Network is unreachable\b|Name or service not known\b|bad address\b)/i
 
 /** A `[Y/N]`-style confirmation waiting for an answer. */
 const CONFIRM_RE = /(?:\[Y\/N\]|\(y\/n\)|\[y\/n\]|continue\?|Are you sure)/i
@@ -71,11 +87,12 @@ export function viewOf(prompt, hostname = null) {
   if (!prompt) return null
   if (prompt.startsWith('<')) return VIEW.user
   if (!prompt.startsWith('[')) return null
-  const inner = prompt.slice(1, -1)
+  // VRP8 (CE/NE8000/eNSP Pro) prefixes system/sub views with `~` (clean) or `*` (uncommitted).
+  const inner = prompt.slice(1, -1).replace(/^[~*]+/, '')
   if (!hostname) {
     // Without a known hostname, a sub-view is only assumed when the trailing
     // segment looks like an interface or protocol name, not a bare word.
-    return /-(?:GigabitEthernet|Ethernet|Serial|Vlanif|Tunnel|LoopBack|NULL|ospf|bgp|isis|acl|vlan|area|region)/i.test(
+    return /-(?:GigabitEthernet|10GE|25GE|40GE|100GE|XGigabitEthernet|Ethernet|GE|Eth-Trunk|Serial|Vlanif|Tunnel|LoopBack|NULL|ospf|bgp|isis|acl|vlan|area|region|policy|zone|vsys|aaa|sec)/i.test(
       inner,
     )
       ? VIEW.sub
@@ -87,14 +104,14 @@ export function viewOf(prompt, hostname = null) {
 /** Extract the hostname from any prompt. */
 export function hostnameOf(prompt) {
   if (!prompt) return null
-  const inner = prompt.slice(1, -1)
+  const inner = prompt.slice(1, -1).replace(/^[~*]+/, '')
   if (prompt.startsWith('<')) return inner
   // Slice at the first dash that introduces a *view* keyword. A plain split on '-'
   // is wrong because hostnames themselves may contain dashes (`R1-TEST`).
   const m = inner.match(
     // No \b here: `GigabitEthernet0/0/1` has no word boundary between 't' and '0',
     // so a boundary assertion silently fails. Match the keyword directly instead.
-    /^(.*?)-(?:GigabitEthernet|Ethernet|Serial|Vlanif|Tunnel|LoopBack|NULL|ospf|bgp|isis|acl|vlan|area|region)/i,
+    /^(.*?)-(?:GigabitEthernet|10GE|25GE|40GE|100GE|XGigabitEthernet|Ethernet|GE|Eth-Trunk|Serial|Vlanif|Tunnel|LoopBack|NULL|ospf|bgp|isis|acl|vlan|area|region|policy|zone|vsys|aaa|sec)/i,
   )
   if (m && m[1]) return m[1]
   // No recognised view keyword: a bare `[name]` is system view for that name,
@@ -147,6 +164,44 @@ function stitchPages(text) {
   return out.join('\n')
 }
 
+/**
+ * Whether a console transcript contains a Linux bash/sh command error
+ * (e.g. `bash: ipconfig: command not found`, `No such file or directory`).
+ *
+ * @param {string} text
+ * @returns {boolean}
+ */
+export function isBashError(text) {
+  return BASH_ERROR_RE.test(String(text ?? ''))
+}
+
+/**
+ * Parse IPv4 address, subnet mask, and gateway from eNSP Pro PC `ifconfig`
+ * output (both dot-padded `IPv4 address.....: 192.168.10.1` and standard Linux
+ * `inet 192.168.10.1 netmask 255.255.255.0` formats).
+ *
+ * @param {string} text
+ * @returns {{ip: string|null, mask: string|null, gateway: string|null, mac: string|null}}
+ */
+export function parseIfconfigOutput(text) {
+  const s = String(text ?? '')
+  const ip =
+    s.match(/IPv4\s+address[.\s:]+(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1] ??
+    s.match(/\binet\s+(?:addr:)?(\d{1,3}(?:\.\d{1,3}){3})\b/i)?.[1] ??
+    null
+  const mask =
+    s.match(/(?:Subnet\s+mask|Netmask)[.\s:]+(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1] ??
+    s.match(/\b(?:netmask|Mask:?)\s*(\d{1,3}(?:\.\d{1,3}){3})\b/i)?.[1] ??
+    null
+  const gateway =
+    s.match(/Gateway[.\s:]+(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1] ??
+    null
+  const mac =
+    s.match(/(?:Physical\s+address|MAC\s+address|HWaddr|ether)[.\s:]+([0-9a-f]{2}(?:[:-][0-9a-f]{2}){5})/i)?.[1] ??
+    null
+  return { ip, mask, gateway, mac }
+}
+
 /** Strip ANSI escapes and trailing whitespace from a transcript chunk. */
 function clean(text) {
   return text
@@ -165,6 +220,7 @@ export class ConsoleSession {
   #buf = ''
   #prompt = null
   #hostname = null
+  #shell = 'vrp'
   #closed = false
   #closeReason = null
   #waiters = new Set()
@@ -172,11 +228,16 @@ export class ConsoleSession {
   /**
    * @param {net.Socket} socket
    * @param {string} label - device name, used in diagnostics only
+   * @param {object} [options]
+   * @param {{username?: string, password?: string, newPassword?: string}} [options.auth]
+   * @param {'vrp'|'bash'} [options.shell='vrp']
    */
-  constructor(socket, label) {
+  constructor(socket, label, options = {}) {
     this.#socket = socket
     this.label = label
-    socket.setEncoding('utf8')
+    this.auth = options.auth ?? null
+    this.#shell = options.shell === 'bash' ? 'bash' : 'vrp'
+    socket.setEncoding?.('utf8')
     socket.on('data', (chunk) => {
       this.#buf += chunk
       for (const waiter of this.#waiters) waiter()
@@ -211,8 +272,14 @@ export class ConsoleSession {
     return this.#hostname
   }
 
+  /** @returns {'vrp'|'bash'} */
+  get shell() {
+    return this.#shell
+  }
+
   /** @returns {'user'|'system'|'sub'|null} */
   get view() {
+    if (this.#shell === 'bash') return null
     return viewOf(this.#prompt, this.#hostname)
   }
 
@@ -261,17 +328,32 @@ export class ConsoleSession {
    * @param {number} settleMs
    * @returns {Promise<string>} the transcript produced since the buffer was last cleared
    */
+  #isPromptReady(text) {
+    if (this.#shell === 'bash') return BASH_PROMPT_RE.test(text)
+    return PROMPT_RE.test(text)
+  }
+
+  #extractLastPrompt(text) {
+    if (this.#shell === 'bash') {
+      const lines = text.split('\n').map((l) => l.trimEnd()).filter(Boolean)
+      const last = lines[lines.length - 1] || ''
+      return /(?:[#$]|(?:PC|Server|Host|Client)[\w.-]*>)\s*$/i.test(last) ? last.trim() : null
+    }
+    const promptAt = [...text.matchAll(/[<\[][\w~*\-./:]*[>\]]/g)].pop()
+    return promptAt ? promptAt[0].trim() : null
+  }
+
   async #readToPrompt(timeoutMs, settleMs = 60, echo = null) {
     const started = Date.now()
     while (Date.now() - started < timeoutMs) {
       if (this.#closed) break
       const text = clean(this.#buf)
       // A confirmation question wins over a stale prompt: answer it explicitly.
-      if (CONFIRM_RE.test(text.split('\n').slice(-3).join('\n'))) break
+      if (this.#shell === 'vrp' && CONFIRM_RE.test(text.split('\n').slice(-3).join('\n'))) break
       const sawEcho = !echo || text.includes(echo)
       // A pager stop is a terminal state too: nothing more will arrive until we
       // send a key, so waiting for a prompt here would burn the whole timeout.
-      if (sawEcho && (PROMPT_RE.test(text) || PAGER_RE.test(text.trimEnd()))) {
+      if (sawEcho && (this.#isPromptReady(text) || (this.#shell === 'vrp' && PAGER_RE.test(text.trimEnd())))) {
         const before = this.#buf.length
         await this.#waitUntil(() => this.#buf.length !== before || this.#closed, settleMs)
         if (this.#buf.length === before) break
@@ -283,26 +365,21 @@ export class ConsoleSession {
           if (this.#closed) return true
           const now = clean(this.#buf)
           if (echo && !now.includes(echo)) return false
-          return PROMPT_RE.test(now) || PAGER_RE.test(now.trimEnd())
+          return this.#isPromptReady(now) || (this.#shell === 'vrp' && PAGER_RE.test(now.trimEnd()))
         }, 25)
       }
     }
     const text = clean(this.#buf)
     this.#buf = ''
-    // The *last* prompt in the transcript is the current one. Matching with an
-    // `m` anchor and taking the first hit returns a prompt from the middle of the
-    // output, which is how a reply that still carried the previous prompt made the
-    // session believe it stood one view higher than it did.
-    const promptAt = [...text.matchAll(/[<\[][\w~\-./:]*[>\]]/g)].pop()
-    if (promptAt) {
-      this.#prompt = promptAt[0].trim()
-      // User view (`<host>`) always carries the exact current hostname, including
-      // after a `sysname` change; in system/sub view we only seed it once until a
-      // `sysname` command or user-view prompt tells us otherwise.
-      if (this.#prompt.startsWith('<')) {
-        this.#hostname = hostnameOf(this.#prompt)
-      } else {
-        this.#hostname ??= hostnameOf(this.#prompt)
+    const captured = this.#extractLastPrompt(text)
+    if (captured) {
+      this.#prompt = captured
+      if (this.#shell === 'vrp') {
+        if (this.#prompt.startsWith('<')) {
+          this.#hostname = hostnameOf(this.#prompt)
+        } else {
+          this.#hostname ??= hostnameOf(this.#prompt)
+        }
       }
     }
     return text
@@ -375,15 +452,24 @@ export class ConsoleSession {
         error: this.#closeReason || 'the console connection closed before the reply arrived',
         prompt: this.#prompt,
         view: this.view,
+        shell: this.#shell,
         output,
       }
     }
 
-    const errorMatch = output.match(ERROR_RE)
+    // Check shell-specific errors AND defensively catch bash errors even if a
+    // caller talked to a Linux PC console without passing `shell: 'bash'`.
+    const vrpErrorMatch = this.#shell === 'vrp' ? output.match(ERROR_RE) : null
+    const bashErrorMatch = output.match(BASH_ERROR_RE)
+    const errorMatch = vrpErrorMatch || bashErrorMatch
+    if (bashErrorMatch && this.#shell === 'vrp') {
+      this.#shell = 'bash'
+    }
+
     // Track hostname changes immediately: `sysname R1-CORE` flips the prompt from
     // `[Huawei]` to `[R1-CORE]`. Leaving `#hostname` pinned to `"Huawei"` made
     // `viewOf('[R1-CORE]', 'Huawei')` misclassify system view as a sub-view.
-    if (!errorMatch) {
+    if (!errorMatch && this.#shell === 'vrp') {
       const sysnameMatch = /^\s*sysname\s+(\S+)\s*$/i.exec(command)
       if (sysnameMatch) {
         this.#hostname = sysnameMatch[1]
@@ -398,6 +484,7 @@ export class ConsoleSession {
       error: errorMatch ? errorMatch[1] ?? errorMatch[0].trim() : null,
       prompt,
       view: this.view,
+      shell: this.#shell,
       output,
     }
   }
@@ -448,26 +535,90 @@ export class ConsoleSession {
    * rejection here is a few extra round trips.
    */
   async prepare() {
-    if (!this.#prompt) await this.prime()
-    if (this.view === VIEW.user) await this.exec('screen-length 0 temporary', { timeoutMs: 8000 })
+    if (!this.#prompt) await this.prime(20000)
+    if (this.#shell === 'vrp' && this.view === VIEW.user) {
+      await this.exec('screen-length 0 temporary', { timeoutMs: 8000 })
+    }
     return this
   }
 
   /**
-   * Wake the console and capture the current prompt.
-   *
-   * A freshly attached console may buffer nothing at all, so the session has no
-   * idea which view it is in until the device speaks. Sending a bare CR is what a
-   * human does to see where they are; the echoed prompt then tells us.
+   * Whether the last observed prompt carries VRP8's uncommitted candidate marker (`[*host]`).
+   * @returns {boolean}
+   */
+  get needsCommit() {
+    return Boolean(this.#prompt && this.#prompt.startsWith('[*'))
+  }
+
+  /**
+   * Wake the console, handle optional login / password-change banners
+   * (common on USG / IPS / AntiDDoS / VRP8), and capture the current prompt.
    *
    * @param {number} [timeoutMs=8000]
    * @returns {Promise<string|null>} the prompt observed
    */
-  async prime(timeoutMs = 8000) {
+  async prime(timeoutMs = 20000) {
     if (this.#prompt) return this.#prompt
+    const deadline = Date.now() + timeoutMs
+    const creds = this.auth || {}
+    const username = creds.username ?? 'admin'
+    const password = creds.password ?? 'Admin@123'
+    const newPassword = creds.newPassword ?? password
+
     this.#buf = ''
     this.#line('')
-    await this.#readToPrompt(timeoutMs)
+
+    for (let round = 0; round < 14 && Date.now() < deadline && !this.#closed; round += 1) {
+      const sliceMs = Math.min(3500, Math.max(400, deadline - Date.now()))
+      await this.#waitUntil(() => {
+        if (this.#closed) return true
+        const now = clean(this.#buf)
+        const tail = now.split('\n').slice(-4).join('\n')
+        return (
+          this.#isPromptReady(now) ||
+          LOGIN_USER_RE.test(tail) ||
+          LOGIN_PASS_RE.test(tail) ||
+          CHANGE_PASS_ASK_RE.test(tail) ||
+          OLD_PASS_RE.test(tail) ||
+          NEW_PASS_RE.test(tail) ||
+          CONFIRM_PASS_RE.test(tail) ||
+          PRESS_ENTER_RE.test(tail)
+        )
+      }, sliceMs)
+
+      // Allow multi-chunk banners (e.g. "Please configure...\nEnter Password:") to finish arriving
+      await new Promise((r) => setTimeout(r, 150))
+
+      const text = clean(this.#buf)
+      const tail = text.split('\n').slice(-5).join('\n')
+      const captured = this.#extractLastPrompt(text)
+      if (captured && this.#isPromptReady(text)) {
+        this.#prompt = captured
+        if (this.#shell === 'vrp') {
+          if (this.#prompt.startsWith('<')) this.#hostname = hostnameOf(this.#prompt)
+          else this.#hostname ??= hostnameOf(this.#prompt)
+        }
+        this.#buf = ''
+        return this.#prompt
+      }
+
+      this.#buf = ''
+      if (CHANGE_PASS_ASK_RE.test(tail)) {
+        this.#line(creds.changePassword ? 'Y' : 'N')
+      } else if (OLD_PASS_RE.test(tail)) {
+        this.#line(password)
+      } else if (CONFIRM_PASS_RE.test(tail)) {
+        this.#line(newPassword)
+      } else if (NEW_PASS_RE.test(tail)) {
+        this.#line(newPassword)
+      } else if (LOGIN_USER_RE.test(tail)) {
+        this.#line(username)
+      } else if (LOGIN_PASS_RE.test(tail)) {
+        this.#line(password)
+      } else {
+        this.#line('')
+      }
+    }
     return this.#prompt
   }
 
@@ -537,7 +688,7 @@ export async function probeConsole({ port, host = '127.0.0.1', timeoutMs = 6000 
     session.writeRaw('\r')
     await new Promise((r) => setTimeout(r, 900))
     const text = session.peek()
-    const prompt = (clean(text).match(/[<\[][\w~\-./:]*[>\]]/g) || []).pop() ?? null
+    const prompt = (clean(text).match(/[<\[][\w~*\-./:]*[>\]]/g) || []).pop() ?? null
     return { port, reachable: true, prompt }
   } catch (error) {
     return { port, reachable: false, prompt: null, error: error.message }

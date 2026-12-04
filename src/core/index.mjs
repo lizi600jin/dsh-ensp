@@ -94,7 +94,16 @@ export {
   formatAcceptance,
 } from './acceptance.mjs'
 
-export { ConsoleSession, openConsole, probeConsole, viewOf, hostnameOf, hasPagerMarker } from './console.mjs'
+export {
+  ConsoleSession,
+  openConsole,
+  probeConsole,
+  viewOf,
+  hostnameOf,
+  hasPagerMarker,
+  isBashError,
+  parseIfconfigOutput,
+} from './console.mjs'
 
 export {
   enspPid,
@@ -188,3 +197,5 @@ export {
   setupCodex,
   renderMcpSnippets,
 } from './setup.mjs'
+
+export * from './pro/index.mjs'

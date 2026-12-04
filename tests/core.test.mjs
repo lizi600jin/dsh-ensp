@@ -224,7 +224,7 @@ test('DSH tool definitions satisfy the harness schema contract', async () => {
   const plugin = await import('../src/dsh/index.mjs')
   plugin.apply(ctx)
 
-  assert.equal(registered.length, 21, 'expected 21 tools')
+  assert.equal(registered.length, 33, 'expected 33 tools')
 
   const violations = (node, path = 's') => {
     const bad = []
@@ -264,7 +264,7 @@ test('the MCP and DSH tool tables stay in step', async () => {
 
   const { TOOLS } = await import('../src/mcp/server.mjs')
 
-  assert.equal(TOOLS.length, 21, 'expected 21 tools')
+  assert.equal(TOOLS.length, 33, 'expected 33 tools')
   assert.deepEqual(captured.map((t) => t.name), TOOLS.map((t) => t.name))
 
   for (const dshTool of captured) {
@@ -319,7 +319,7 @@ test('every tool spec compiles under the host schema compiler', async () => {
   for (const spec of TOOL_SPECS) walk(spec.params, spec.name)
 
   assert.deepEqual(open, [], 'explicit object nodes must declare additionalProperties')
-  assert.equal(TOOL_SPECS.length, 21, 'expected 21 tool specs')
+  assert.equal(TOOL_SPECS.length, 33, 'expected 33 tool specs')
 })
 
 test('generated topology renders (documents the zombie-process trap)', async () => {

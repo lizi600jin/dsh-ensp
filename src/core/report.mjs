@@ -242,7 +242,14 @@ export function buildReportBlocks(evidence) {
         ['实验级别', evidence.level],
         ['设备数量', String(deviceCount)],
         ['拓扑文件', evidence.topologyPath ? basename(evidence.topologyPath) : '未指定，按蓝图记录'],
-        ['验证来源', evidence.sourceKind === 'curated' ? '针对性断言' : '仅命令执行'],
+        [
+          '验证来源',
+          evidence.sourceKind === 'curated'
+            ? '针对性断言'
+            : (evidence.checks ?? []).some((c) => c.asserted)
+              ? '预设/自定义断言'
+              : '仅命令执行',
+        ],
         ['验证结论', verdictSentence(evidence)],
         ['生成时间', evidence.generatedAt],
       ],
@@ -285,6 +292,13 @@ export function buildReportBlocks(evidence) {
         rows: evidence.links.map((l) => [l.a, l.aPort, l.b, l.bPort, l.media]),
         widths: [1800, 2400, 1800, 2400, 1400],
       },
+    )
+  }
+
+  if (evidence.mermaid) {
+    push(
+      { type: 'caption', text: '图 2-1 拓扑连接示意（Mermaid）' },
+      { type: 'code', text: evidence.mermaid },
     )
   }
 
@@ -370,13 +384,15 @@ export function buildReportBlocks(evidence) {
   push({ type: 'heading', level: 2, text: '复现步骤' })
   push({
     type: 'steps',
-    items: [
-      `生成拓扑：\`ensp preset ${evidence.id} --topo ${evidence.id}.topo\``,
-      `启动设备：\`ensp up --topology ${evidence.id}.topo\``,
-      '按第三章的配置原文在各设备上执行配置',
-      `运行验证：\`ensp verify ${evidence.id} --topology ${evidence.id}.topo\``,
-      `生成文档：\`ensp report ${evidence.id} --topology ${evidence.id}.topo\``,
-    ],
+    items: evidence.reproSteps?.length
+      ? evidence.reproSteps
+      : [
+          `生成拓扑：\`ensp preset ${evidence.id} --topo ${evidence.id}.topo\``,
+          `启动设备：\`ensp up --topology ${evidence.id}.topo\``,
+          '按第三章的配置原文在各设备上执行配置',
+          `运行验证：\`ensp verify ${evidence.id} --topology ${evidence.id}.topo\``,
+          `生成文档：\`ensp report ${evidence.id} --topology ${evidence.id}.topo\``,
+        ],
   })
   push({ type: 'heading', level: 2, text: '验证命令清单' })
   push({ type: 'caption', text: '表 6-1 验证命令与结果' })

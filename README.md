@@ -15,7 +15,26 @@
 
 # dsh-ensp
 
-面向华为 eNSP 的自动化工具。生成拓扑、启动设备、按顺序下发配置，并在每条命令后核对结果。
+面向华为 **eNSP** 与 **eNSP Pro** 的全自动化工具。生成/部署拓扑、启动设备、按顺序下发配置、自动收敛验收并输出 Word 交付报告。
+
+### eNSP Pro 全自动化支持（REST + STOMP WebSocket）
+
+无需浏览器自动化或外部依赖，直接通过 HTTPS REST API 与 `/web.socket` STOMP 控制台驱动本地离线 VM 或服务器版 eNSP Pro，完整兼容第三方导入的安全镜像（如 `CUSTOM-IPS`、`CUSTOM-DDOS`）：
+
+```bash
+export ENSP_PRO_URL=https://<host>:8443
+
+ensp pro doctor                                      # 环境与镜像自检（含 IPS / AntiDDoS 与 STOMP 连通性）
+ensp pro status                                      # 查看沙箱列表与实机设备目录
+ensp pro deploy --name sec-lab --spec lab.json       # 自动建沙箱、排布拓扑、连线与配置 PC 属性
+ensp pro start  --name sec-lab                       # 分批启动设备并等待 STOMP 控制台就绪（自动处理首次设密/登录）
+ensp pro apply  --name sec-lab ./configs --save      # 逐行下发配置（VRP8 自动 commit，出错即停并定位行号）
+ensp pro verify --name sec-lab --checks checks.json  # 收敛重试验收
+ensp pro report --name sec-lab --out delivery.docx   # 导出六章 Word 实验交付报告
+ensp pro run    --spec lab.json --report lab.docx    # 一键完成全流程
+```
+
+在 MCP / Antigravity / Codex / DSH 插件中同步暴露 12 个 `ensp_pro_*` 工具（`ensp_pro_doctor`、`ensp_pro_status`、`ensp_pro_deploy`、`ensp_pro_start`、`ensp_pro_stop`、`ensp_pro_apply`、`ensp_pro_query`、`ensp_pro_wait`、`ensp_pro_verify`、`ensp_pro_backup`、`ensp_pro_report`、`ensp_pro_run_lab`）。协议细节见 [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md)。
 
 提供多种接入方式，共用同一套核心：
 

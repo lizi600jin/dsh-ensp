@@ -1,6 +1,6 @@
 {
   "name": "dsh-ensp",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "Automate Huawei eNSP labs: generate .topo files, start and stop devices, and push configuration one command at a time with per-command error reporting.",
   "keywords": [
     "dsh",
@@ -34,6 +34,7 @@
     "./calibrate": "./src/core/calibrate.mjs",
     "./workflow": "./src/core/workflow.mjs",
     "./setup": "./src/core/setup.mjs",
+    "./pro": "./src/core/pro/index.mjs",
     "./mcp": "./src/mcp/server.mjs",
     "./package.json": "./package.json",
     "./locale/*.json": "./locale/*.json"
@@ -60,7 +61,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test tests/core.test.mjs tests/ooxml.test.mjs tests/adapters.test.mjs",
+    "test": "node --test tests/core.test.mjs tests/ooxml.test.mjs tests/adapters.test.mjs tests/pro.test.mjs",
     "probe": "node src/cli/ensp.mjs probe",
     "docs": "node scripts/gen-scenarios-doc.mjs",
     "docs:check": "node scripts/gen-scenarios-doc.mjs --check",

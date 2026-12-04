@@ -50,6 +50,7 @@ import { checkTopologySupport, pluginMediaPlan, pluginModels, installPluginMedia
 import { writeTopology } from '../core/topology.mjs'
 import { inspectTopology, backupConfigs, waitForCondition } from '../core/workflow.mjs'
 import { setupAntigravity, setupCodex, renderMcpSnippets } from '../core/setup.mjs'
+import { cmdPro } from './pro.mjs'
 
 const C = {
   dim: (s) => `\u001b[2m${s}\u001b[0m`,
@@ -77,6 +78,7 @@ ${C.bold('USAGE')}
   ensp images  [--json] [<model>] [--install <image>]
   ensp stop    [--topology <topology.topo>]
   ensp preset  [<id>] [--search <keyword>] [--syllabus <keyword>] [--topo <out.topo>] [--config] [--json]
+  ensp pro     <doctor|status|devices|sandboxes|deploy|start|stop|apply|query|wait|verify|backup|report|delete|run> [--url URL]
   ensp setup   <antigravity|codex|mcp|all> [--workspace [DIR]] [--npx] [--uninstall] [--dry-run] [--json]
   ensp mcp     (start the MCP server on stdio)
 
@@ -968,7 +970,7 @@ async function main() {
   // to see the same install, and the launcher reads these variables anyway.
   if (flags.exe) process.env.DSH_ENSP_EXE = String(flags.exe)
   if (flags.vbox) process.env.DSH_VBOX = String(flags.vbox)
-  if (!verb || flags.help) {
+  if (!verb || (flags.help && verb !== 'pro')) {
     console.log(HELP)
     return flags.help && !verb ? 0 : 2
   }
@@ -1003,6 +1005,8 @@ async function main() {
       return cmdImages({ positional, flags })
     case 'preset':
       return cmdPreset({ positional, flags })
+    case 'pro':
+      return cmdPro({ positional, flags })
     case 'setup':
       return cmdSetup({ positional, flags })
     case 'mcp':

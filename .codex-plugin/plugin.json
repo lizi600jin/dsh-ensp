@@ -1,6 +1,6 @@
 {
   "name": "dsh-ensp",
-  "version": "0.9.0",
+  "version": "1.0.0",
   "description": "Automate Huawei eNSP network labs end-to-end: build or inspect .topo topologies, boot devices, push VRP configs with per-command error checks, verify convergence, and generate Word reports.",
   "author": {
     "name": "lizi600jin",

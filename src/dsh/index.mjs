@@ -54,6 +54,20 @@ import { calibrateAnchors, inspectAnchors } from '../core/calibrate.mjs'
 import { pushConfig, pushConfigMany, queryDevice } from '../core/provision.mjs'
 import { writeReport } from '../core/report.mjs'
 import { inspectTopology, backupConfigs, waitForCondition, runLabWorkflow } from '../core/workflow.mjs'
+import {
+  proApplyConfigs,
+  proBackupConfigs,
+  proDeployTopology,
+  proDoctor,
+  proQueryDevice,
+  proRunLab,
+  proStartDevices,
+  proStatus,
+  proStopDevices,
+  proVerifyLab,
+  proWaitForCondition,
+  proWriteReport,
+} from '../core/pro/index.mjs'
 import { SCENARIOS, SCENARIO_IDS, renderScenario, searchScenarios, byLevel } from '../core/presets.mjs'
 import { doctor, modelsOf } from '../core/doctor.mjs'
 import { runAcceptance, hasChecks } from '../core/acceptance.mjs'
@@ -501,6 +515,226 @@ const OUTPUTS = {
       return text(`lab workflow succeeded (${value.topology})\n\n${value.summary}`.trim())
     },
   },
+
+  // ------------------------------------------------------------------ eNSP Pro
+  ensp_pro_doctor: {
+    schema: obj({
+      ok: req(bool()),
+      url: req(str()),
+      version: req(str()),
+      failed: req(num()),
+      warned: req(num()),
+      checks: req(str()),
+    }),
+    render(args, value) {
+      return text(
+        `eNSP Pro doctor (${value.url || 'unknown'}${value.version ? `, ${value.version}` : ''}): ` +
+          `${value.ok ? 'ready' : `${value.failed} failed`}` +
+          (value.checks ? `\n\n${value.checks}` : ''),
+      )
+    },
+  },
+
+  ensp_pro_status: {
+    schema: obj({
+      ok: req(bool()),
+      url: req(str()),
+      version: req(str()),
+      startedDevices: req(num()),
+      sandboxes: req(str()),
+      deviceTypes: req(str()),
+      sandbox: req(str()),
+      mermaid: req(str()),
+    }),
+    render(args, value) {
+      const parts = [
+        `eNSP Pro ${value.url || ''} (${value.version || 'unknown'}) · ${value.startedDevices} running device(s)`,
+      ]
+      if (value.sandboxes) parts.push('', 'Sandboxes:', value.sandboxes)
+      if (value.deviceTypes) parts.push('', 'Device catalog:', value.deviceTypes)
+      if (value.sandbox) parts.push('', 'Sandbox detail:', value.sandbox)
+      if (value.mermaid) parts.push('', '```mermaid', value.mermaid, '```')
+      return text(parts.join('\n'))
+    },
+  },
+
+  ensp_pro_deploy: {
+    schema: obj({
+      ok: req(bool()),
+      dryRun: req(bool()),
+      sandboxId: req(num()),
+      sandboxName: req(str()),
+      replaced: req(str()),
+      devices: req(num()),
+      links: req(num()),
+      detail: req(str()),
+      mermaid: req(str()),
+    }),
+    render(args, value) {
+      const prefix = value.dryRun ? '[dry-run] planned' : 'deployed'
+      const repNote = value.replaced ? ` (${value.replaced})` : ''
+      const parts = [
+        `${prefix} eNSP Pro sandbox "${value.sandboxName}" (id=${value.sandboxId})${repNote}: ${value.devices} devices, ${value.links} links`,
+      ]
+      if (value.detail) parts.push('', value.detail)
+      if (value.mermaid) parts.push('', '```mermaid', value.mermaid, '```')
+      return text(parts.join('\n'))
+    },
+  },
+
+  ensp_pro_start: {
+    schema: obj({
+      ok: req(bool()),
+      allReady: req(bool()),
+      sandboxId: req(num()),
+      ready: req(num()),
+      total: req(num()),
+      devices: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      const head = `eNSP Pro start (sandbox ${value.sandboxId}): ${value.ready}/${value.total} ready`
+      const parts = [head]
+      if (value.devices) parts.push('', value.devices)
+      if (value.error) parts.push('', `error: ${value.error}`)
+      return text(parts.join('\n'))
+    },
+  },
+
+  ensp_pro_stop: {
+    schema: obj({
+      ok: req(bool()),
+      sandboxId: req(num()),
+      stopped: req(num()),
+      devices: req(str()),
+    }),
+    render(args, value) {
+      return text(`stopped ${value.stopped} device(s) in sandbox ${value.sandboxId}${value.devices ? `: ${value.devices}` : ''}`)
+    },
+  },
+
+  ensp_pro_apply: {
+    schema: obj({
+      ok: req(bool()),
+      sandboxId: req(num()),
+      configured: req(num()),
+      total: req(num()),
+      skipped: req(str()),
+      rewrites: req(str()),
+      summary: req(str()),
+    }),
+    render(args, value) {
+      const parts = [`eNSP Pro apply (sandbox ${value.sandboxId}): ${value.configured}/${value.total} configured`]
+      if (value.rewrites) parts.push('', 'Interface rewrites:', value.rewrites)
+      if (value.skipped) parts.push('', 'Skipped / unmatched:', value.skipped)
+      if (value.summary) parts.push('', value.summary)
+      return text(parts.join('\n').trim())
+    },
+  },
+
+  ensp_pro_query: {
+    schema: obj({
+      ok: req(bool()),
+      device: req(str()),
+      shell: req(str()),
+      output: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      if (!value.ok) return text(`query failed on ${value.device} [${value.shell || 'vrp'}]: ${value.error}\n${value.output}`.trim())
+      return text(value.output || '(empty output)')
+    },
+  },
+
+  ensp_pro_wait: {
+    schema: obj({
+      ok: req(bool()),
+      converged: req(bool()),
+      device: req(str()),
+      command: req(str()),
+      attempts: req(num()),
+      waitedMs: req(num()),
+      why: req(str()),
+      output: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      const s = (value.waitedMs / 1000).toFixed(1)
+      if (value.ok) return text(`converged on ${value.device} in ${s}s (${value.attempts} probes): ${value.why}`)
+      return text(`not converged on ${value.device} after ${s}s: ${value.error || value.why}`)
+    },
+  },
+
+  ensp_pro_verify: {
+    schema: obj({
+      scenario: req(str()),
+      sandboxId: req(num()),
+      ok: req(bool()),
+      verified: req(bool()),
+      summary: req(str()),
+      detail: req(str()),
+    }),
+    render(args, value) {
+      return text(`eNSP Pro verify (sandbox ${value.sandboxId}, ${value.scenario}): ${value.summary}\n\n${value.detail}`.trim())
+    },
+  },
+
+  ensp_pro_backup: {
+    schema: obj({
+      ok: req(bool()),
+      sandboxId: req(num()),
+      captured: req(num()),
+      failed: req(num()),
+      total: req(num()),
+      outDir: req(str()),
+      summary: req(str()),
+    }),
+    render(args, value) {
+      const where = value.outDir ? ` → ${value.outDir}` : ''
+      return text(`backed up ${value.captured}/${value.total} eNSP Pro devices${where}\n\n${value.summary}`.trim())
+    },
+  },
+
+  ensp_pro_report: {
+    schema: obj({
+      path: req(str()),
+      bytes: req(num()),
+      sandboxId: req(num()),
+      scenario: req(str()),
+      title: req(str()),
+      verdict: req(str()),
+      devices: req(num()),
+      checks: req(num()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      if (value.error) return text(value.error)
+      const kb = Math.max(1, Math.round(value.bytes / 1024))
+      return text(
+        `${value.scenario} · ${value.title}\n\n` +
+          `wrote ${value.path} (${kb} kB)\n` +
+          `sandbox ${value.sandboxId}: ${value.devices} devices, ${value.checks} checks\n` +
+          `${value.verdict}`,
+      )
+    },
+  },
+
+  ensp_pro_run_lab: {
+    schema: obj({
+      ok: req(bool()),
+      failedPhase: req(str()),
+      sandboxId: req(num()),
+      sandboxName: req(str()),
+      summary: req(str()),
+      error: req(str()),
+    }),
+    render(args, value) {
+      if (!value.ok) {
+        return text(`eNSP Pro workflow stopped at [${value.failedPhase || 'unknown'}]: ${value.error}\n\n${value.summary}`.trim())
+      }
+      return text(`eNSP Pro workflow succeeded (sandbox ${value.sandboxName} #${value.sandboxId})\n\n${value.summary}`.trim())
+    },
+  },
 }
 
 // ---------------------------------------------------------------------------
@@ -911,6 +1145,247 @@ const EXEC = {
       ok: r.ok,
       failedPhase: r.failedPhase ?? '',
       topology: r.topology ?? '',
+      summary: lines.join('\n'),
+      error: r.error ?? '',
+    }
+  },
+
+  // ------------------------------------------------------------------ eNSP Pro
+  async ensp_pro_doctor(args) {
+    const r = await proDoctor(args)
+    const lines = r.checks.map((c) => {
+      const tag = c.status === 'pass' ? '[ok  ]' : c.status === 'warn' ? '[warn]' : '[FAIL]'
+      return `${tag} ${c.id}: ${c.detail}` + (c.fix ? `\n       fix: ${c.fix}` : '')
+    })
+    return {
+      ok: r.ok,
+      url: r.url ?? '',
+      version: r.version ?? '',
+      failed: r.failed ?? 0,
+      warned: r.warned ?? 0,
+      checks: lines.join('\n'),
+    }
+  },
+
+  async ensp_pro_status(args) {
+    const r = await proStatus(args)
+    const sbLines = (r.sandboxes ?? []).map((s) => `  #${s.id}  ${s.name}  (status=${s.status}, vms=${s.usedVms})`)
+    const dtLines = (r.deviceTypes ?? []).map(
+      (d) =>
+        `  [${d.available ? 'ok' : '--'}] id=${String(d.id).padEnd(3)} ${String(d.name).padEnd(14)} (${d.displayName}) [${d.syntaxFamily || d.category}]${d.isCustom ? ' [third-party]' : ''}`,
+    )
+    let sandboxText = ''
+    if (r.sandbox) {
+      const devLines = r.sandbox.devices.map(
+        (d) =>
+          `  ${d.running ? 'UP  ' : 'DOWN'} ${d.name.padEnd(10)} ${d.model.padEnd(12)} ifs=[${d.interfaces.map((i) => i.name).join(', ')}]` +
+          (d.prompt ? `  prompt=${d.prompt}` : ''),
+      )
+      const linkLines = r.sandbox.links.map((l) => `  ${l.a} ${l.aPort} <--> ${l.b} ${l.bPort}`)
+      sandboxText = [`#${r.sandbox.id} ${r.sandbox.name}`, ...devLines, ...(linkLines.length ? ['Links:', ...linkLines] : [])].join('\n')
+    }
+    return {
+      ok: r.ok,
+      url: r.url ?? '',
+      version: r.version ?? '',
+      startedDevices: r.startedDevices ?? 0,
+      sandboxes: sbLines.join('\n'),
+      deviceTypes: dtLines.join('\n'),
+      sandbox: sandboxText,
+      mermaid: r.sandbox?.mermaid ?? '',
+    }
+  },
+
+  async ensp_pro_deploy(args) {
+    const r = await proDeployTopology(args)
+    const devLines = r.devices.map(
+      (d) =>
+        `  ${d.name.padEnd(10)} ${d.requestedModel} -> ${d.proModel}${d.id ? ` (id=${d.id})` : ''} [${d.syntaxFamily || d.category || ''}]${d.isCustom ? ' [third-party]' : ''}`,
+    )
+    const linkLines = r.links.map((l) => `  ${l.a} ${l.aPort} <--> ${l.b} ${l.bPort}`)
+    const warnLines = (r.warnings ?? []).map((w) => `  WARN: ${w}`)
+    const replacedText = r.replaced ? `${r.replaced.mode}: #${r.replaced.from} -> #${r.replaced.to}` : ''
+    return {
+      ok: r.ok,
+      dryRun: Boolean(r.dryRun),
+      sandboxId: Number(r.sandboxId ?? 0),
+      sandboxName: r.sandboxName ?? '',
+      replaced: replacedText,
+      devices: r.devices.length,
+      links: r.links.length,
+      detail: [
+        ...devLines,
+        ...(linkLines.length ? ['', 'Links:', ...linkLines] : []),
+        ...(warnLines.length ? ['', ...warnLines] : []),
+      ].join('\n'),
+      mermaid: r.mermaid ?? '',
+    }
+  },
+
+  async ensp_pro_start(args) {
+    const r = await proStartDevices(args)
+    const lines = (r.devices ?? []).map(
+      (d) =>
+        `  ${d.ready ? 'OK  ' : 'FAIL'} ${d.name.padEnd(10)} ${String(d.model).padEnd(12)} ${(d.waitedMs / 1000).toFixed(1)}s` +
+        (d.prompt ? `  ${d.prompt}` : d.error ? `  ${d.error}` : ''),
+    )
+    return {
+      ok: r.ok,
+      allReady: r.allReady,
+      sandboxId: Number(r.sandboxId ?? 0),
+      ready: r.ready ?? 0,
+      total: r.total ?? 0,
+      devices: lines.join('\n'),
+      error: r.error ?? '',
+    }
+  },
+
+  async ensp_pro_stop(args) {
+    const r = await proStopDevices(args)
+    return {
+      ok: r.ok,
+      sandboxId: Number(r.sandboxId ?? 0),
+      stopped: r.stopped ?? 0,
+      devices: (r.devices ?? []).map((d) => d.name).join(', '),
+    }
+  },
+
+  async ensp_pro_apply(args) {
+    const r = await proApplyConfigs(args)
+    const lines = r.results.map((x) =>
+      x.ok
+        ? `  OK   ${x.device}: ${x.applied}/${x.total} lines${x.saved ? ' (saved)' : ''}`
+        : `  FAIL ${x.device}: line ${x.failedAt?.line} (${x.failedAt?.command}) -> ${x.failedAt?.error}` +
+          (x.failedAt?.hint ? `\n       ${x.failedAt.hint}` : ''),
+    )
+    const skippedLines = [
+      ...(r.skipped ?? []).map((s) => `  file "${s.file}" (${s.reason})`),
+      ...((r.unconfiguredDevices ?? []).length
+        ? [`  unconfigured VRP devices: ${r.unconfiguredDevices.join(', ')}`]
+        : []),
+    ]
+    return {
+      ok: r.ok,
+      sandboxId: Number(r.sandboxId ?? 0),
+      configured: r.configured,
+      total: r.total,
+      skipped: skippedLines.join('\n'),
+      rewrites: (r.rewrites ?? []).join('\n'),
+      summary: lines.join('\n'),
+    }
+  },
+
+  async ensp_pro_query(args) {
+    const r = await proQueryDevice(args)
+    return {
+      ok: r.ok,
+      device: r.device ?? args.device ?? '',
+      shell: r.shell ?? 'vrp',
+      output: r.output ?? '',
+      error: [r.error, r.hint].filter(Boolean).join(' · '),
+    }
+  },
+
+  async ensp_pro_wait(args) {
+    const r = await proWaitForCondition(args)
+    return {
+      ok: r.ok,
+      converged: r.converged,
+      device: r.device ?? args.device ?? '',
+      command: r.command ?? '',
+      attempts: r.attempts ?? 0,
+      waitedMs: r.waitedMs ?? 0,
+      why: r.why ?? '',
+      output: r.output ?? '',
+      error: r.error ?? '',
+    }
+  },
+
+  async ensp_pro_verify(args) {
+    const r = await proVerifyLab({ ...args, timeoutMs: args.timeout, waitMs: args.wait })
+    const detail = r.results
+      .map((item) => {
+        const mark = item.pass === true ? 'PASS' : item.pass === null ? 'SKIP' : 'FAIL'
+        const waited = item.pass === true && item.waitedMs ? ` (converged after ${Math.round(item.waitedMs / 1000)}s)` : ''
+        return `${mark} ${item.device ?? '(no device)'} · ${item.id}${waited}: ${item.why}`
+      })
+      .join('\n')
+    return {
+      scenario: r.scenario ?? 'custom',
+      sandboxId: Number(r.sandboxId ?? 0),
+      ok: r.ok === true,
+      verified: r.ok !== null,
+      summary:
+        r.ok === null
+          ? `unverified: ${r.unverified}/${r.total} commands ran with no assertion (${r.source})`
+          : `${r.passed}/${r.total} checks passed (${r.source})`,
+      detail,
+    }
+  },
+
+  async ensp_pro_backup(args) {
+    const r = await proBackupConfigs(args)
+    const lines = r.configs.map((c) =>
+      c.ok ? `  OK   ${c.device}: ${c.lines} lines${c.file ? ` (${c.file})` : ''}` : `  FAIL ${c.device}: ${c.error}`,
+    )
+    return {
+      ok: r.ok,
+      sandboxId: Number(r.sandboxId ?? 0),
+      captured: r.captured,
+      failed: r.failed,
+      total: r.total,
+      outDir: r.outDir ?? '',
+      summary: lines.join('\n'),
+    }
+  },
+
+  async ensp_pro_report(args) {
+    const result = await proWriteReport({ ...args, timeoutMs: args.timeout, waitMs: args.wait })
+    const { verdict } = result
+    const verdictText =
+      verdict.ok === true
+        ? `passed: ${verdict.passed}/${verdict.total} checks`
+        : verdict.ok === false
+          ? `failed: ${verdict.failed}/${verdict.total} checks`
+          : `unverified: ${verdict.unverified}/${verdict.total} checks had no assertion`
+    return {
+      path: result.path,
+      bytes: result.bytes,
+      sandboxId: Number(result.sandboxId ?? 0),
+      scenario: result.evidence.id,
+      title: result.evidence.title,
+      verdict: verdictText,
+      devices: result.evidence.devices.length,
+      checks: result.evidence.checks.length,
+      error: '',
+    }
+  },
+
+  async ensp_pro_run_lab(args) {
+    const r = await proRunLab(args)
+    const lines = []
+    if (r.phases.doctor) lines.push(`doctor: ${r.phases.doctor.ok ? 'ok' : `${r.phases.doctor.failed} failed`}`)
+    if (r.phases.deploy) {
+      lines.push(
+        `deploy: sandbox "${r.phases.deploy.sandboxName}" (#${r.phases.deploy.sandboxId}), ` +
+          `${r.phases.deploy.devices?.length ?? 0} devices`,
+      )
+    }
+    if (r.phases.start) lines.push(`start: ${r.phases.start.ready}/${r.phases.start.total} ready`)
+    if (r.phases.apply) lines.push(`apply: ${r.phases.apply.configured}/${r.phases.apply.total} configured`)
+    if (r.phases.verify) {
+      lines.push(
+        `verify: ${r.phases.verify.passed}/${r.phases.verify.total} passed` +
+          (r.phases.verify.failed ? `, ${r.phases.verify.failed} failed` : ''),
+      )
+    }
+    if (r.phases.backup) lines.push(`backup: ${r.phases.backup.captured}/${r.phases.backup.total} captured`)
+    if (r.phases.report) lines.push(`report: ${r.phases.report.path} (${r.phases.report.bytes} bytes)`)
+    return {
+      ok: r.ok,
+      failedPhase: r.failedPhase ?? '',
+      sandboxId: Number(r.sandboxId ?? 0),
+      sandboxName: r.sandboxName ?? '',
       summary: lines.join('\n'),
       error: r.error ?? '',
     }

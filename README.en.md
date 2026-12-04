@@ -15,7 +15,26 @@
 
 # dsh-ensp
 
-Automation for Huawei eNSP. Generates topologies, starts devices, pushes configuration in order, and checks the result of every command.
+End-to-end automation for Huawei **eNSP** and **eNSP Pro**. Build or deploy topologies, boot devices, push configuration one command at a time, verify convergence, and generate Word delivery reports.
+
+### eNSP Pro Full Automation (REST + STOMP WebSocket)
+
+Drives local offline eNSP Pro VMs and servers directly via HTTPS REST APIs and `/web.socket` STOMP consoles with zero external dependencies and full support for third-party imported security images (`CUSTOM-IPS`, `CUSTOM-DDOS`):
+
+```bash
+export ENSP_PRO_URL=https://<host>:8443
+
+ensp pro doctor                                      # Preflight auth, STOMP, and live device catalog (incl. IPS / AntiDDoS)
+ensp pro status                                      # List sandboxes and live device types
+ensp pro deploy --name sec-lab --spec lab.json       # Create sandbox, draw devices & links, configure PCs
+ensp pro start  --name sec-lab                       # Boot devices in batches and wait for CLI prompts (auto-handles first-boot login)
+ensp pro apply  --name sec-lab ./configs --save      # Push CLI configs line by line (VRP8 auto-commit)
+ensp pro verify --name sec-lab --checks checks.json  # Convergence-aware acceptance checks
+ensp pro report --name sec-lab --out delivery.docx   # Export 6-chapter Word (.docx) delivery report
+ensp pro run    --spec lab.json --report lab.docx    # One-shot full workflow
+```
+
+Twelve matching `ensp_pro_*` tools are published across MCP, Antigravity, Codex, and the DSH plugin. Protocol details live in [`docs/ENSP-PRO-API.md`](docs/ENSP-PRO-API.md).
 
 Multiple front ends share one core:
 
